@@ -2,8 +2,11 @@
 import puppeteer from 'puppeteer-core';
 import { writeFileSync } from 'node:fs';
 
-const URL = process.argv[2] || 'http://127.0.0.1:8090/';
-const SHOT = process.argv[3] || 'D:\\agent社区\\AgentFarm2\\_verify.png';
+// 端口不再硬编码 8090（与服务端默认 8080 不一致会 ERR_CONNECTION_REFUSED）：
+// 优先级 argv[2] > 环境变量 PORT / AF_PORT > 服务端默认 8080
+const PORT = Number(process.env.PORT || process.env.AF_PORT || 8080);
+const URL = process.argv[2] || `http://127.0.0.1:${PORT}/`;
+const SHOT = process.argv[3] || '_verify.png'; // 默认落在当前工作目录，不再指向已废弃的旧仓库绝对路径
 const EDGE = 'C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe';
 const WAIT_MS = Number(process.argv[4] || 30000);
 

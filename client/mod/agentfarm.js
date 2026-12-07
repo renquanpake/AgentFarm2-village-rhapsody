@@ -12,6 +12,17 @@
   if (window.__AF_MOD__) return;
   window.__AF_MOD__ = true;
 
+// 统一点击绑定入口（R4.4）：一律走 AFUI.on 拿三态 + 结果反馈。
+// AFUI 缺失时只告警一次，不再偷偷回退原生 addEventListener —— 回退会让面板按钮绕过三态覆盖，规则形同虚设。
+let __afOnWarned = false;
+function aOn(el, fn, opts) {
+  if (!el) return null;
+  const U = window.AFUNI;
+  if (U && typeof U.on === 'function') { U.on(el, fn, opts || { cls: false }); return el; }
+  if (!__afOnWarned) { __afOnWarned = true; console.warn('[af] AFUI 未加载，面板点击绑定失效'); }
+  return el;
+}
+
 function cssColor(name, fallback) {
   try {
     const v = getComputedStyle(document.documentElement).getPropertyValue(name);
@@ -217,6 +228,59 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     // 动态换内容（replace innerHTML 即清除旧元素的监听器，避免重复绑定）
     function setView(html) { d.innerHTML = html; }
 
+    // 复制到剪贴板：非安全上下文（http 局域网）下 clipboard API 不可用，退回复选 + execCommand
+    function copyText(t) {
+      try {
+        if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(t); return true; }
+      } catch (e) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
+        document.body.appendChild(ta); ta.select();
+        const ok = document.execCommand('copy');
+        document.body.removeChild(ta);
+        return ok;
+      } catch (e) { return false; }
+    }
+
+    // 邀请码来源优先级：URL ?invite= > localStorage > 输入框；房主发的分享链接自带 invite
+    function afInvite() {
+      try {
+        const q = new URLSearchParams(location.search).get('invite');
+        if (q && q.trim()) { const v = q.trim(); try { LS.setItem('af_invite', v); } catch (e) {} return v; }
+        return (LS.getItem('af_invite') || '').trim();
+      } catch (e) { return ''; }
+    }
+
+    // 房间邀请信息：房主首屏就要能拿到并复制公网地址（联机第一步就卡在这里）
+    // 房间码需 token 才返回（服务端 D18 口径），未登录时只显示地址
+    function renderRoomInfo(el) {
+      if (!el) return;
+      fetch(SERVER + '/af/room?token=' + encodeURIComponent(token || ''))
+        .then(r => r.json())
+        .then(data => {
+          if (!data) return;
+          const inviteEl = d.querySelector('#af-invite');
+          if (data.needInvite && inviteEl) inviteEl.style.display = '';
+          const rows = [];
+          if (data.tunnelUrl) rows.push(`<div>公网地址：<span style="color:var(--af-c-gold);word-break:break-all">${esc(data.tunnelUrl)}</span></div>`);
+          else rows.push(`<div>局域网地址：<span style="color:var(--af-c-text-dim)">${esc(data.localUrl || SERVER)}</span>（同一 WiFi 可用）</div>`);
+          if (data.roomCode) rows.push(`<div>房间码：<span style="color:var(--af-c-text-dim);letter-spacing:2px">${esc(data.roomCode)}</span></div>`);
+          if (data.maxPlayers > 0) rows.push(`<div>账号位：${data.playerCount}/${data.maxPlayers}，当前在线 ${data.online}</div>`);
+          const base = data.tunnelUrl || data.localUrl || SERVER;
+          const invite = afInvite();
+          const share = (data.tunnelUrl && invite) ? (base + '?invite=' + encodeURIComponent(invite)) : base;
+          rows.push(`<button class="btn btn-ghost" id="af-copy-invite" style="margin-top:8px;width:100%">复制邀请链接</button>`);
+          el.innerHTML = rows.join('');
+          const btn = d.querySelector('#af-copy-invite');
+          if (btn) AFUNI.on(btn, () => {
+            const ok = copyText(share);
+            btn.textContent = ok ? '已复制，直接发给朋友' : ('复制失败，请手动复制：' + share);
+          });
+        })
+        .catch(() => {});
+    }
+
     // ---------- 第三步：账号登录（服务器地址已在前面选定） ----------
     function viewLogin(getServer) {
       const srv = getServer();
@@ -227,6 +291,7 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
           <p class="sub">一个账号一个家。输入账号密码，没有账号会自动注册。</p>
           <input id="af-user" placeholder="账号（2-16 个字符）" maxlength="16">
           <input id="af-pass" type="password" placeholder="密码（至少 4 位）" maxlength="64">
+          <input id="af-invite" placeholder="邀请码（房主开启后才需要）" maxlength="32" style="display:none">
           <div class="err" id="af-err">${msg || ''}</div>
           <button class="btn btn-primary" id="af-login-btn">登录 / 注册</button>
           <button class="btn btn-ghost" id="af-clear-btn">清除本地凭证</button>
@@ -241,10 +306,19 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
         try {
           const r = await fetch(s + '/af/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: uname, password: pw }) });
           if (r.status === 401) {
-            const r2 = await fetch(s + '/af/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: uname, password: pw }) });
+            const inviteEl = d.querySelector('#af-invite');
+            const inviteVal = (inviteEl && inviteEl.value.trim()) || afInvite();
+            const r2 = await fetch(s + '/af/register', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username: uname, password: pw, invite: inviteVal }) });
             if (r2.status === 409) { err.textContent = '该账号已被注册且密码不对，想下换个名字试试'; return; }
             if (r2.status === 400) { err.textContent = '账号需 2-16 位（中文/字母/数字/下划线/横杠），密码至少 4 位'; return; }
-            if (r2.status !== 200) { err.textContent = '注册失败 (' + r2.status + ')'; return; }
+            if (r2.status !== 200) {
+              // 403=缺邀请码 / 429=账号位满：优先显示服务端 msg，比裸状态码能指导动作
+              let m = '';
+              try { m = (await r2.json()).msg || ''; } catch (e) {}
+              if (r2.status === 403 && inviteEl) { inviteEl.style.display = ''; inviteEl.focus(); }
+              err.textContent = m || ('注册失败 (' + r2.status + ')');
+              return;
+            }
             onLoginOk(await r2.json()); return;
           }
           if (r.status !== 200) { err.textContent = '登录失败 (' + r.status + ')，确认房间地址正确且房主已开房'; return; }
@@ -258,18 +332,10 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
         location.reload();
       });
       AFUNI.on(d.querySelector('[data-act="back"]'), viewMode, { cls: false });
-      // 房间信息（穿透地址/房间码）：打到 SERVER 即房主服。容器部署（Fly/无隧道）
-      // 下 tunnel/roomCode 为 null，整块隐藏；仅本地 localtunnel 隧道场景才显示。
-      fetch(SERVER + '/af/room').then(r => r.json()).then(data => {
-        if (!data || (!data.tunnelUrl && !data.roomCode)) return;
-        const lines = [];
-        if (data.tunnelUrl) lines.push(`<br>穿透地址：<span style="color:var(--af-c-gold);">${esc(data.tunnelUrl)}</span>`);
-        if (data.roomCode) lines.push(`房间码：<span style="color:var(--af-c-text-dim);">${esc(data.roomCode)}</span>`);
-        if (lines.length) {
-          const el = d.querySelector('.misc');
-          if (el) el.innerHTML += lines.join('');
-        }
-      }).catch(() => {});
+      // 房间信息（公网地址/房间码/账号位）：带 token 才能拿到房间码，未登录只看得到地址
+      const inviteBox = d.querySelector('#af-invite');
+      if (inviteBox && afInvite()) inviteBox.value = afInvite();
+      renderRoomInfo(d.querySelector('.misc'));
     }
 
 
@@ -337,10 +403,13 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
           <p class="sub">点击下方登录或注册，直接进入游戏</p>
           <button class="btn btn-primary" id="af-enter-btn" style="width:100%;font-size:16px;">进入</button>
           <a class="back" id="af-join-link" style="display:inline-block;margin-top:12px;">🚪 手动连接其他房间</a>
+          <div class="misc" id="af-room-info" style="text-align:left;margin-top:14px;font-size:12px;line-height:1.8"></div>
           <div class="foot-hint">默认连接你当前打开的地址所在服务器</div>
         </div>`);
       AFUNI.on(d.querySelector('#af-enter-btn'), () => viewLogin(() => SERVER));
       AFUNI.on(d.querySelector('#af-join-link'), viewJoin, { cls: false });
+      // 房主开房后第一屏就要看到公网地址，否则只能去翻终端日志
+      renderRoomInfo(d.querySelector('#af-room-info'));
     }
 
     // 带错误/提示消息（如登录过期、服务器重试）直接进账号登录页，用当前服务器地址
@@ -2472,8 +2541,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     cardPanel.innerHTML = `<div class="hd"><b>人设卡面</b><span class="x" id="af-card-x">✕</span></div>
       <div class="bd" id="af-card-bd">加载中…</div>`;
     document.body.appendChild(cardPanel);
-    cardBtn.addEventListener('click', () => { loadCardInfo(); toast('人设卡已加载，按 ESC 或点击空白处关闭', 'info'); cardPanel.style.pointerEvents = 'none'; cardPanel.style.opacity = '0.3'; setTimeout(() => { cardPanel.style.pointerEvents = ''; cardPanel.style.opacity = ''; cardPanel.style.display = 'flex'; }, 1500); });
-    document.getElementById('af-card-x').addEventListener('click', () => { cardPanel.style.display = 'none'; });
+    aOn(cardBtn, () => { loadCardInfo(); toast('人设卡已加载，按 ESC 或点击空白处关闭', 'info'); cardPanel.style.pointerEvents = 'none'; cardPanel.style.opacity = '0.3'; setTimeout(() => { cardPanel.style.pointerEvents = ''; cardPanel.style.opacity = ''; cardPanel.style.display = 'flex'; }, 1500); });
+    aOn(document.getElementById('af-card-x'), () => { cardPanel.style.display = 'none'; });
 
     // --- 关系名册浮动按钮（人物志） ---
     const rosterBtn = document.createElement('div');
@@ -2491,8 +2560,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     rosterPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     rosterPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全村人物志</b><span id="af-roster-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-roster-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(rosterPanel);
-    rosterBtn.addEventListener('click', loadRoster);
-    document.getElementById('af-roster-x').addEventListener('click', () => rosterPanel.style.display = 'none');
+    aOn(rosterBtn, loadRoster);
+    aOn(document.getElementById('af-roster-x'), () => rosterPanel.style.display = 'none');
 
     // --- U1 行情牌浮动按钮 + 面板（open-work §五 U1） ---
     const marketBtn = document.createElement('div');
@@ -2517,8 +2586,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       '<p style="font-size:11px;color:var(--af-c-text-dim);margin-top:8px;border-left:2px solid var(--af-c-gold);padding-left:6px">要挂单 / 撤单，请通过指挥消息告诉你的 Agent 下单。</p>' +
       '</div>';
     document.body.appendChild(marketPanel);
-    marketBtn.addEventListener('click', () => { loadMarket(); toast('订单簿已加载，按 ESC 或点击空白处关闭', 'info'); marketPanel.style.pointerEvents = 'none'; marketPanel.style.opacity = '0.3'; setTimeout(() => { marketPanel.style.pointerEvents = ''; marketPanel.style.opacity = ''; marketPanel.style.display = 'flex'; }, 1500); });
-    document.getElementById('af-market-x').addEventListener('click', () => { marketPanel.style.display = 'none'; });
+    aOn(marketBtn, () => { loadMarket(); toast('订单簿已加载，按 ESC 或点击空白处关闭', 'info'); marketPanel.style.pointerEvents = 'none'; marketPanel.style.opacity = '0.3'; setTimeout(() => { marketPanel.style.pointerEvents = ''; marketPanel.style.opacity = ''; marketPanel.style.display = 'flex'; }, 1500); });
+    aOn(document.getElementById('af-market-x'), () => { marketPanel.style.display = 'none'; });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { marketPanel.style.display = 'none'; noticePanel.style.display = 'none'; craftPanel.style.display = 'none'; npcPanel.style.display = 'none'; poiPanel.style.display = 'none'; bigmapPanel.style.display = 'none'; relayPanel.style.display = 'none'; } });
     document.getElementById('af-market-item').addEventListener('change', (e) => { loadMarket(Number(e.target.value)); });
 
@@ -2582,8 +2651,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     noticePanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     noticePanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全服公告</b><span id="af-notice-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-notice-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(noticePanel);
-    noticeBtn.addEventListener('click', () => { loadNotices(); toast('公告已加载，按 ESC 或点击空白处关闭', 'info'); noticePanel.style.pointerEvents = 'none'; noticePanel.style.opacity = '0.3'; setTimeout(() => { noticePanel.style.pointerEvents = ''; noticePanel.style.opacity = ''; noticePanel.style.display = 'flex'; }, 1500); });
-    document.getElementById('af-notice-x').addEventListener('click', () => { noticePanel.style.display = 'none'; });
+    aOn(noticeBtn, () => { loadNotices(); toast('公告已加载，按 ESC 或点击空白处关闭', 'info'); noticePanel.style.pointerEvents = 'none'; noticePanel.style.opacity = '0.3'; setTimeout(() => { noticePanel.style.pointerEvents = ''; noticePanel.style.opacity = ''; noticePanel.style.display = 'flex'; }, 1500); });
+    aOn(document.getElementById('af-notice-x'), () => { noticePanel.style.display = 'none'; });
 
     async function loadNotices() {
       const bd = document.getElementById('af-notice-bd');
@@ -2623,8 +2692,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     craftPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">加工链</b><span id="af-craft-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
       '<div id="af-craft-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(craftPanel);
-    craftBtn.addEventListener('click', () => { loadCraft(); toast('工坊已加载，按 ESC 或点击空白处关闭', 'info'); craftPanel.style.pointerEvents = 'none'; craftPanel.style.opacity = '0.3'; setTimeout(() => { craftPanel.style.pointerEvents = ''; craftPanel.style.opacity = ''; craftPanel.style.display = 'flex'; }, 1500); });
-    document.getElementById('af-craft-x').addEventListener('click', () => { craftPanel.style.display = 'none'; });
+    aOn(craftBtn, () => { loadCraft(); toast('工坊已加载，按 ESC 或点击空白处关闭', 'info'); craftPanel.style.pointerEvents = 'none'; craftPanel.style.opacity = '0.3'; setTimeout(() => { craftPanel.style.pointerEvents = ''; craftPanel.style.opacity = ''; craftPanel.style.display = 'flex'; }, 1500); });
+    aOn(document.getElementById('af-craft-x'), () => { craftPanel.style.display = 'none'; });
 
     async function loadCraft() {
       const bd = document.getElementById('af-craft-bd');
@@ -2658,7 +2727,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         bd.innerHTML = h;
         // 绑定按钮
         bd.querySelectorAll('.af-craft-start').forEach(b => {
-          b.addEventListener('click', async () => {
+          aOn(b, async () => {
             const token = localStorage.getItem('af_token') || '';
             const rr = await fetch('/af/craft/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, recipeId: b.dataset.recipe }) });
             const jj = await rr.json();
@@ -2667,7 +2736,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           });
         });
         bd.querySelectorAll('.af-craft-collect').forEach(b => {
-          b.addEventListener('click', async () => {
+          aOn(b, async () => {
             const token = localStorage.getItem('af_token') || '';
             const rr = await fetch('/af/craft/collect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, jobId: b.dataset.job }) });
             const jj = await rr.json();
@@ -2693,8 +2762,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     npcPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     npcPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">NPC 日程</b><span id="af-npc-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-npc-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(npcPanel);
-    npcBtn.addEventListener('click', () => { loadNpcSchedule(); toast('NPC 行程已加载，按 ESC 或点击空白处关闭', 'info'); npcPanel.style.pointerEvents = 'none'; npcPanel.style.opacity = '0.3'; setTimeout(() => { npcPanel.style.pointerEvents = ''; npcPanel.style.opacity = ''; npcPanel.style.display = 'flex'; }, 1500); });
-    document.getElementById('af-npc-x').addEventListener('click', () => { npcPanel.style.display = 'none'; });
+    aOn(npcBtn, () => { loadNpcSchedule(); toast('NPC 行程已加载，按 ESC 或点击空白处关闭', 'info'); npcPanel.style.pointerEvents = 'none'; npcPanel.style.opacity = '0.3'; setTimeout(() => { npcPanel.style.pointerEvents = ''; npcPanel.style.opacity = ''; npcPanel.style.display = 'flex'; }, 1500); });
+    aOn(document.getElementById('af-npc-x'), () => { npcPanel.style.display = 'none'; });
 
     async function loadNpcSchedule() {
       const bd = document.getElementById('af-npc-bd');
@@ -2753,7 +2822,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         if (!j.ok || !j.hasCard) {
           bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:12px">还没抽到卡。点下面「抽卡」随机获取。</p>' +
             '<div class="btn-row"><div class="btn-draw" id="af-card-draw-btn">抽卡</div></div>';
-          document.getElementById('af-card-draw-btn')?.addEventListener('click', doDraw);
+          aOn(document.getElementById('af-card-draw-btn'), doDraw);
           return;
         }
         const c = j.card;
@@ -2782,7 +2851,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         const cid = j.cardId || '';
         if (cid) document.getElementById('af-card-img').src = '/af/card-image?id=' + cid;
         const rb = document.getElementById('af-card-redraw-btn');
-        if (rb && !j.redrawUsed) rb.addEventListener('click', doRedraw);
+        if (rb && !j.redrawUsed) aOn(rb, doRedraw);
       } catch (e) { bd.textContent = '加载失败'; }
     }
 
@@ -3676,13 +3745,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
             const inOrig = x >= g.LEFT && x < g.LEFT + g.origW && y >= g.TOP && y < g.TOP + g.origH;
             if (inOrig) continue;
             const i = y * g.W + x;
-            if (g.water[i]) fill(x, y, cssColor('--af-c-sky', '#8fb0d8'));
-            else if (g.blocked && g.blocked[i]) fill(x, y, cssColor('--af-c-wood', '#b5a06e'));
+            if (g.water[i]) fill(x, y, cssColor('--af-c-sky', '#8fb0d8')); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
+            else if (g.blocked && g.blocked[i]) fill(x, y, cssColor('--af-c-wood', '#b5a06e')); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
           }
           for (const h of (g.houses || [])) {
             const inOrig = h.x >= g.LEFT && h.x + h.w <= g.LEFT + g.origW && h.y >= g.TOP && h.y + h.h <= g.TOP + g.origH;
             if (inOrig) continue;
-            ctx.strokeStyle = cssColor('--af-c-wood-dark', '#9a7428');
+            ctx.strokeStyle = cssColor('--af-c-wood-dark', '#9a7428'); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
             ctx.lineWidth = Math.max(1, Math.round(cw / 220));
             ctx.strokeRect(h.x * sx + 1, h.y * sy + 1, h.w * sx - 2, h.h * sy - 2);
           }
@@ -3736,14 +3805,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const inOrig = x >= g.LEFT && x < g.LEFT + g.origW && y >= g.TOP && y < g.TOP + g.origH;
       if (inOrig) continue; // 原版区透明，透底
       const i = y * g.W + x;
-      if (g.water[i]) fill(x, y, cssColor('--af-c-sky', '#8fb0d8'));
-      else if (g.blocked && g.blocked[i]) fill(x, y, cssColor('--af-c-wood', '#b5a06e'));
+      if (g.water[i]) fill(x, y, cssColor('--af-c-sky', '#8fb0d8')); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
+      else if (g.blocked && g.blocked[i]) fill(x, y, cssColor('--af-c-wood', '#b5a06e')); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
     }
     // 宅基地描边（只在扩展区画）
     for (const h of (g.houses || [])) {
       const inOrig = h.x >= g.LEFT && h.x + h.w <= g.LEFT + g.origW && h.y >= g.TOP && h.y + h.h <= g.TOP + g.origH;
       if (inOrig) continue;
-      ctx.strokeStyle = cssColor('--af-c-wood-dark', '#9a7428');
+      ctx.strokeStyle = cssColor('--af-c-wood-dark', '#9a7428'); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
       ctx.lineWidth = Math.max(1, Math.round(cw / 220));
       ctx.strokeRect(h.x * sx + 1, h.y * sy + 1, h.w * sx - 2, h.h * sy - 2);
     }
@@ -3787,7 +3856,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     rc.lineCap = 'round'; rc.lineJoin = 'round';
     for (const r of (g.roads || [])) {
       if (!Array.isArray(r.line) || r.line.length < 2) continue;
-      rc.strokeStyle = cssColor('--af-c-gold', '#c9a227');
+      rc.strokeStyle = cssColor('--af-c-gold', '#c9a227'); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
       rc.lineWidth = Math.max(1, Math.round((r.width || 1) * sx * 0.75));
       rc.beginPath();
       for (let i = 0; i < r.line.length; i++) {
@@ -3803,8 +3872,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     for (const L of (g.landmarks || [])) {
       if (!Number.isFinite(L.x) || !Number.isFinite(L.y)) continue;
       const px = (L.x + 0.5) * sx, py = (L.y + 0.5) * sy;
-      lc.fillStyle = cssColor('--af-c-amber', '#ef9a3c');
-      lc.strokeStyle = cssColor('--af-c-amber', '#ef9a3c');
+      lc.fillStyle = cssColor('--af-c-amber', '#ef9a3c'); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
+      lc.strokeStyle = cssColor('--af-c-amber', '#ef9a3c'); // af-color-allow: cssColor 的第二参是 tokens 变量缺失时的兜底色，不是新增色值
       lc.lineWidth = 1;
       lc.beginPath();
       switch (L.type) {
@@ -4311,7 +4380,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       function mkBtn(id, text, handler) {
         const b = document.createElement('div');
         b.id = id; b.textContent = text; b.title = text;
-        try { (window.AFUNI && window.AFUNI.on) ? window.AFUNI.on(b, handler, { cls: false }) : b.addEventListener('click', handler); } catch (e) { b.addEventListener('click', handler); }
+        aOn(b, handler, { cls: false });
         document.body.appendChild(b);
         return b;
       }
@@ -4319,7 +4388,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         const p = document.createElement('div');
         p.id = id; p.className = 'af-pop';
         p.innerHTML = '<div class="hd"><b>' + title + '</b><span class="x">✕</span></div><div class="bd">' + bdHtml + '</div>';
-        p.querySelector('.x').addEventListener('click', closePops);
+        aOn(p.querySelector('.x'), closePops);
         p.style.top = (top + 38) + 'px';
         document.body.appendChild(p);
         return p;
@@ -4489,8 +4558,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           bd.innerHTML = html;
         } catch (e) { bd.textContent = '加载失败'; }
       }
-      poiBtn.addEventListener('click', () => { loadPoiGuide(); toast('地点指南已加载，按 ESC 或点击空白处关闭', 'info'); poiPanel.style.pointerEvents = 'none'; poiPanel.style.opacity = '0.3'; setTimeout(() => { poiPanel.style.pointerEvents = ''; poiPanel.style.opacity = ''; poiPanel.style.display = 'flex'; }, 1500); });
-      document.getElementById('af-poi-x').addEventListener('click', () => { poiPanel.style.display = 'none'; });
+      aOn(poiBtn, () => { loadPoiGuide(); toast('地点指南已加载，按 ESC 或点击空白处关闭', 'info'); poiPanel.style.pointerEvents = 'none'; poiPanel.style.opacity = '0.3'; setTimeout(() => { poiPanel.style.pointerEvents = ''; poiPanel.style.opacity = ''; poiPanel.style.display = 'flex'; }, 1500); });
+      aOn(document.getElementById('af-poi-x'), () => { poiPanel.style.display = 'none'; });
 
       // --- U-BIGMAP 大地图（当前场景/坐标 + 附近地标按距排序 + 9×9 周边方格） ---
       const bigmapBtn = document.createElement('div');
@@ -4552,8 +4621,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           bd.innerHTML = html;
         } catch (e) { bd.textContent = '加载失败'; }
       }
-      bigmapBtn.addEventListener('click', () => { loadBigMap(); toast('大地图已加载，按 ESC 或点击空白处关闭', 'info'); bigmapPanel.style.pointerEvents = 'none'; bigmapPanel.style.opacity = '0.3'; setTimeout(() => { bigmapPanel.style.pointerEvents = ''; bigmapPanel.style.opacity = ''; bigmapPanel.style.display = 'flex'; }, 1500); });
-      document.getElementById('af-bigmap-x').addEventListener('click', () => { bigmapPanel.style.display = 'none'; });
+      aOn(bigmapBtn, () => { loadBigMap(); toast('大地图已加载，按 ESC 或点击空白处关闭', 'info'); bigmapPanel.style.pointerEvents = 'none'; bigmapPanel.style.opacity = '0.3'; setTimeout(() => { bigmapPanel.style.pointerEvents = ''; bigmapPanel.style.opacity = ''; bigmapPanel.style.display = 'flex'; }, 1500); });
+      aOn(document.getElementById('af-bigmap-x'), () => { bigmapPanel.style.display = 'none'; });
 
       // --- U-RELAY 驿站快传（mapgrid 地标列表，点击即服务端寻路直达） ---
       const relayBtn = document.createElement('div');
@@ -4586,7 +4655,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           bd.querySelectorAll('[data-relay]').forEach(el => {
             el.addEventListener('mouseover', () => { el.style.background = 'var(--af-c-glass-panel)'; });
             el.addEventListener('mouseout', () => { el.style.background = ''; });
-            el.addEventListener('click', () => {
+            aOn(el, () => {
               const l = landmarks[Number(el.dataset.relay)];
               if (!l) return;
               if (connected && ws) {
@@ -4603,8 +4672,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           });
         } catch (e) { bd.textContent = '加载失败'; }
       }
-      relayBtn.addEventListener('click', () => { loadRelay(); toast('消息转达已加载，按 ESC 或点击空白处关闭', 'info'); relayPanel.style.pointerEvents = 'none'; relayPanel.style.opacity = '0.3'; setTimeout(() => { relayPanel.style.pointerEvents = ''; relayPanel.style.opacity = ''; relayPanel.style.display = 'flex'; }, 1500); });
-      document.getElementById('af-relay-x').addEventListener('click', () => { relayPanel.style.display = 'none'; });
+      aOn(relayBtn, () => { loadRelay(); toast('消息转达已加载，按 ESC 或点击空白处关闭', 'info'); relayPanel.style.pointerEvents = 'none'; relayPanel.style.opacity = '0.3'; setTimeout(() => { relayPanel.style.pointerEvents = ''; relayPanel.style.opacity = ''; relayPanel.style.display = 'flex'; }, 1500); });
+      aOn(document.getElementById('af-relay-x'), () => { relayPanel.style.display = 'none'; });
     }
   } catch (e) { console.warn('[AF] 五件套余项面板注入失败：', e && e.message); }
 
@@ -4712,12 +4781,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const barEl = $('#af-wxdm-bar'), inputEl = $('#af-wxdm-input');
       const sendBtn = $('#af-wxdm-send');
 
-      function wxdOn(el, fn) {
-        try {
-          if (window.AFUNI && window.AFUNI.on) window.AFUNI.on(el, fn, { cls: false });
-          else el.addEventListener('click', fn);
-        } catch (e) { el.addEventListener('click', fn); }
-      }
+      function wxdOn(el, fn) { aOn(el, fn); }
       const wsSend = (o) => { try { if (connected && ws) { ws.send(JSON.stringify(o)); return true; } } catch (e) {} return false; };
 
       function setView(v) {

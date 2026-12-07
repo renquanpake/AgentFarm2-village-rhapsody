@@ -442,9 +442,20 @@ export function gameConn(app: App, ws: WebSocket, url?: URL | null): void {
   // 协议/网络层错误（如消息超过 maxPayload）只断开该连接，绝不冒泡崩溃进程
   ws.on('error', () => { try { ws.terminate(); } catch { /* ignore */ } });
 
+  let badMsg = 0; // 格式错误消息的提示配额：每连接最多回 5 次，避免垃圾流刷屏放大
   ws.on('message', (raw) => {
-    const msg = parseGameMsg(JSON.parse(String(raw)));
-    if (!msg) return;
+    let obj: unknown;
+    try { obj = JSON.parse(String(raw)); } catch {
+      // 非法 JSON 必须就地吞掉：此前未 try/catch，异常会冒泡成 uncaught exception 直接崩进程
+      if (badMsg++ < 5) send({ t: 'error', code: 'bad_json', msg: '消息不是合法 JSON，已丢弃' });
+      return;
+    }
+    const msg = parseGameMsg(obj);
+    if (!msg) {
+      // 校验失败不再静默丢弃：回明确 error，客户端可据此定位字段/类型不符
+      if (badMsg++ < 5) send({ t: 'error', code: 'bad_msg', msg: '消息格式不合法，已丢弃' });
+      return;
+    }
     switch (msg.t as string) {
       case 'join': {
         uid = String(msg.uid || 'g' + Math.floor(Math.random() * 1e6));
@@ -1501,7 +1512,10 @@ responseType = 'move_started';
             const plot = worldPlots(state).find(pl => pl.plantUID === p.uId);
             if (plot) plot.plantUID = 0;
             // M12 品质：收获时 roll（确定性种子），金/银按 bonus 额外产出
-            const { quality, qty } = rollQuality(uid, p.uId);
+            // rollQuality 只返回 {quality, bonus}：基础产出 1 + 品质溢额 bonus
+            // （旧写法解构 qty 得到 undefined，knapAdd 判 !Number.isFinite 直接 return，作物永不入包）
+            const { quality, bonus } = rollQuality(uid, p.uId);
+            const qty = 1 + bonus;
             knapAdd(pm, crop.cropItemId, qty);
             state.persist();
             app.log.append('crop.harvested', uid, { uId: p.uId, quality, qty });
