@@ -112,14 +112,20 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const pw = String(body.data.password || '');
       if (!/^[\w\u4e00-\u9fa5-]{2,16}$/.test(uname) || pw.length < 4) { text(res, 400, 'bad account'); return; }
       if (u.pathname === '/af/register') {
-        // 上线锁房门（WP3）：AF_REGISTER_INVITE 邀请码 + AF_MAX_PLAYERS 玩家上限
+        // 上线锁房门（WP3）：AF_REGISTER_INVITE 邀请码 + AF_MAX_PLAYERS 账号位上限
+        // 口径澄清：AF_MAX_PLAYERS 限的是**已注册账号数**（账号位），不是同时在线人数。
+        // 旧文案「玩家已满」会让玩家以为房间永久满员，实际是房主没扩容，故改写并带原因码。
         const invite = process.env.AF_REGISTER_INVITE;
         if (invite) {
           const given = String((rawBody as Record<string, unknown>).invite ?? (rawBody as Record<string, unknown>)._afInvite ?? '');
-          if (given !== invite) { text(res, 403, '需要邀请码'); return; }
+          if (given !== invite) { json(res, 403, { ok: false, reason: 'invite', msg: '需要邀请码：向房主索取后填在邀请码栏' }); return; }
         }
         const cap = Number(process.env.AF_MAX_PLAYERS || 0);
-        if (cap > 0 && Object.keys(app.accounts.accounts).length >= cap) { text(res, 429, '玩家已满'); return; }
+        const taken = Object.keys(app.accounts.accounts).length;
+        if (cap > 0 && taken >= cap) {
+          json(res, 429, { ok: false, reason: 'cap', msg: `账号位已满（${taken}/${cap}）：本房间按账号数限流，请房主调大 AF_MAX_PLAYERS` });
+          return;
+        }
         const r = app.accounts.register(uname, pw);
         if (!r.ok) {
           if (r.msg === 'exists') { text(res, 409, 'exists'); return; }
@@ -620,6 +626,12 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
         roomCode: authed ? app.roomCode : null,
         tunnelUrl: app.tunnelUrl || null,
         localUrl: `${proto}://${host}`,
+        // 登录页一次性拿到房间口径，避免客户端硬编码/瞎猜
+        needInvite: !!process.env.AF_REGISTER_INVITE,
+        maxPlayers: Number(process.env.AF_MAX_PLAYERS || 0),
+        playerCount: Object.keys(app.accounts.accounts).length,
+        online: app.state.online.size,
+        authed,
       });
       return;
     }
@@ -631,7 +643,11 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const code = String(b.success ? b.data.code : (raw || {}).code || '').trim();
       if (code.length !== 6) { json(res, 400, { ok: false, msg: '房间码为6位数字' }); return; }
       const url = app.roomCodes.get(code);
-      if (!url) { json(res, 404, { ok: false, msg: '房间码无效或已过期' }); return; }
+      if (!url) {
+        // 房间码只存在于房主进程内存，玩家自建实例查不到别处的码
+        json(res, 404, { ok: false, reason: 'scope', msg: '房间码只在本机房主服务器有效：让房主把公网地址（或分享链接）直接发给你' });
+        return;
+      }
       json(res, 200, { ok: true, url });
       return;
     }

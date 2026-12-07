@@ -8,13 +8,17 @@ import { z } from 'zod';
 const any = z.any();
 const num = z.coerce.number().nullish();
 const txt = z.union([z.string(), z.coerce.string()]).nullish();
+// 场景标识：客户端历史上混用数字 scene(0/1) 与场景名（'farm'/'home'），二者都必须放行。
+// 只做“能收到”的粗校验，实际归一化交给 handler 的 cv()/Math.round 兜底；真正的脏数据由 handler 的 NaN 守卫拦。
+// 旧实现 scene 走 num()，'farm' 经 coerce 变 NaN 被 zod 判失败，导致整条 move 被静默丢弃、不回 ack 也不报错。
+const sceneId = z.union([z.coerce.number(), z.string()]).nullish();
 
 // ---------- 游戏通道 /ws ----------
-export const GameJoinMsg = z.object({ t: z.literal('join'), uid: any, nick: txt, token: txt, scene: num, x: num, y: num }).passthrough();
+export const GameJoinMsg = z.object({ t: z.literal('join'), uid: any, nick: txt, token: txt, scene: sceneId, x: num, y: num }).passthrough();
 export type GameJoinMsgT = z.infer<typeof GameJoinMsg>;
 export const GameSaveMsg = z.object({ t: z.literal('save'), kv: z.array(z.any()).optional() }).passthrough();
 export type GameSaveMsgT = z.infer<typeof GameSaveMsg>;
-export const GameMoveMsg = z.object({ t: z.literal('move'), scene: num, x: num, y: num }).passthrough();
+export const GameMoveMsg = z.object({ t: z.literal('move'), scene: sceneId, x: num, y: num }).passthrough();
 export type GameMoveMsgT = z.infer<typeof GameMoveMsg>;
 export const GameChatMsg = z.object({ t: z.literal('chat'), text: txt }).passthrough();
 export type GameChatMsgT = z.infer<typeof GameChatMsg>;
@@ -44,7 +48,7 @@ export const GameAgentInterruptMsg = z.object({ t: z.literal('agent_interrupt') 
 export type GameAgentInterruptMsgT = z.infer<typeof GameAgentInterruptMsg>;
 export const GameAgentResumeMsg = z.object({ t: z.literal('agent_resume') }).passthrough();
 export type GameAgentResumeMsgT = z.infer<typeof GameAgentResumeMsg>;
-export const GameAgentArriveMsg = z.object({ t: z.literal('agent_arrive'), index: num, x: num, y: num, scene: num }).passthrough();
+export const GameAgentArriveMsg = z.object({ t: z.literal('agent_arrive'), index: num, x: num, y: num, scene: sceneId }).passthrough();
 export type GameAgentArriveMsgT = z.infer<typeof GameAgentArriveMsg>;
 export const GameSpectateMsg = z.object({ t: z.literal('spectate'), watch: txt }).passthrough();
 export type GameSpectateMsgT = z.infer<typeof GameSpectateMsg>;

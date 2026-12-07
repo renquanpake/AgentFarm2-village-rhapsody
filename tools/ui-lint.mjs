@@ -5,9 +5,12 @@
 //  3) 常驻 DOM 预算 ≤10（kit.js 声明的 RESIDENT_NODES 常量 + #af-ui-root 直接子容器计数）
 // 用法：node tools/ui-lint.mjs [--fix-none] ；失败 exit 1（进 CI 门）
 import { readFileSync, readdirSync, statSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+// Windows 中文路径下 new URL(import.meta.url).pathname 会返回 /D:/xx%xx 形式，
+// 直接用会导致 path.resolve 拼出 C:\D:\... 的非法路径，必须走 fileURLToPath。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MOD = path.join(ROOT, 'client', 'mod');
 const TOKENS = path.join(MOD, 'af-ui', 'tokens.css');
 
