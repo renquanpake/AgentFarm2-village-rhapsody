@@ -474,8 +474,10 @@ def('A2', '账号', '聊天不双发（发送者只看到一条自己的消息�
     || /case\s*'chat'\s*:\s*if\s*\(\s*String\(\s*msg\.uid\s*\)\s*!==\s*String\(\s*(?:uid|myUid|afUid)/.test(CODE.agent);
   // 客户端发送侧本地插泡（如果保留，必须靠上面任一条去重）
   const localEcho = /sendChat\s*\(\s*t\s*\)\s*;\s*addBubble/.test(CODE.agent);
-  if (serverSkipsSender || clientSkipsSelf) {
-    return ok(`去重生效：${serverSkipsSender ? '服务端广播排除发送者' : '客户端忽略自身回显'}`, 'ws.ts case chat / client onChat');
+  // 第三种等价实现：本地先插一条自己的气泡，收到服务端回显时按 _selfEcho 队列消重
+  const echoQueue = /_selfEcho/.test(CODE.agent) && /findIndex\s*\([\s\S]{0,160}?_selfEcho/.test(CODE.agent);
+  if (serverSkipsSender || clientSkipsSelf || echoQueue) {
+    return ok(`去重生效：${serverSkipsSender ? '服务端广播排除发送者' : clientSkipsSelf ? '客户端忽略自身回显' : '_selfEcho 队列消掉自身回显'}`, 'ws.ts case chat / client onChat');
   }
   return bad(`服务端 for(state.online) 未排除 uid，客户端也不判自己${localEcho ? '，且 submit() 本地又插一条 → 必然双发' : ''}`,
     'ws.ts case chat + client submit()');
@@ -505,8 +507,11 @@ def('A4', '账号', '私聊浮层（af-wxdm）事件挂在活 socket 上（重�
   });
   // 也接受「WebSocket 构造器被包了一层」的写法
   const patchedCtor = /WebSocket\s*=\s*(?:function|class)|__AfWebSocket|const\s+OrigWS/.test(CODE.agent);
+  // 也接受「socket-open 钩子数组」的写法：ws.onopen 里跑钩子，钩子注册 wxdmWrap
+  const hookWired = /afOnSocketOpen\s*\(\s*wxdmWrap\s*\)/.test(CODE.agent)
+    && /afRunSocketOpenHooks\s*\(\s*(?:ws|socket|sock|s)\s*\)/.test(CODE.agent);
   const callsOutsideIife = wrapCalls.filter(m => !/try\s*\{\s*if\s*\(\s*ws\s*\)/.test(CODE.agent.slice(Math.max(0, m.index - 20), m.index + 4)));
-  if (hookedAtConnect || patchedCtor) return ok('私聊事件在 socket 建立处挂载（重连后自动生效）', 'agentfarm.js wxdmWrap ↔ new WebSocket');
+  if (hookedAtConnect || patchedCtor || hookWired) return ok(`私聊事件在 socket 建立处挂载（重连后自动生效${hookWired ? '，socket-open 钩子' : ''}）`, 'agentfarm.js wxdmWrap ↔ new WebSocket');
   const onlyLoadTime = /try\s*\{\s*if\s*\(\s*ws\s*\)\s*wxdmWrap\(ws\)\s*;?\s*\}\s*catch/.test(CODE.agent);
   return bad(onlyLoadTime
     ? '仅脚本加载期 `if (ws) wxdmWrap(ws)` 挂一次：加载时 ws=null 不执行，重连也不补挂 → 私聊永远收不到消息'

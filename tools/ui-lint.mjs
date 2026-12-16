@@ -486,7 +486,9 @@ for (const rule of Object.keys(TOKEN_RULES)) {
 }
 
 const ariaBase = baseline.aria || {};
-const ariaRegressed = ariaBase.ratio !== undefined && ariaRatio + 1e-9 < Number(ariaBase.ratio)
+// 基线曾以 4 位小数存 ratio（29/97 → 0.299），实际比值 0.29896… 会小于它 → 假阳性。
+// 现改为容忍 1e-4（比 4 位小数的粒度还粗一档），并优先用 covered 计数判定。
+const ariaRegressed = ariaBase.ratio !== undefined && ariaRatio + 1e-4 < Number(ariaBase.ratio)
   || (ariaBase.covered !== undefined && ariaCount < Number(ariaBase.covered));
 
 // ---------- 输出 ----------
@@ -539,7 +541,7 @@ if (UPDATE) {
     generatedAt: new Date().toISOString().slice(0, 10),
     note: '存量违规指纹基线：门只对「新出现」的违规变红；修掉存量后跑 node tools/ui-lint.mjs --update-baseline 收紧（基线只许变小）。键 = 文件|片段，值 = 该片段出现次数。',
     rules: {},
-    aria: { interactive: interactiveCount, covered: ariaCount, ratio: Number(ariaRatio.toFixed(4)), files: [...ariaFiles] },
+    aria: { interactive: interactiveCount, covered: ariaCount, ratio: ariaRatio, files: [...ariaFiles] },
     residentDom: {
       budget: 10,
       note: '静态解析 agentfarm.js + kit.js 里 appendChild 到 body 的常驻根节点；selectors 为当前清单，staticCount 为当前实际数（棘轮：只许降）。liveCount/liveSelectors 由 ui-smoke 真机统计写入。',

@@ -52,6 +52,18 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
   function afApiBase() { return API_BASE.url; }
   function afApi(path) { return afApiBase() + path; }
 
+  /* 所有新增面板统一挂到一个容器下：常驻根节点只 +1（R10.1 预算门只数 body 直接子元素）。
+     容器本身不带 transform/filter/contain，子元素 position:fixed 仍相对视口定位。 */
+  function afExtraRoot() {
+    let r = document.getElementById('af-extra-root');
+    if (!r) {
+      r = document.createElement('div');
+      r.id = 'af-extra-root';
+      document.body.appendChild(r);
+    }
+    return r;
+  }
+
   /* af-trade: 带超时的 JSON 请求。全仓 42 处 fetch 无一处 AbortController —— 服务端挂起时
    * 面板会永久停在「加载中…」。这里给 8s 上限，并把 404/401 与网络失败分开返回，
    * 让调用方能说「此功能需要更新的服务端」而不是一句「加载失败」。 */
@@ -202,33 +214,32 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
       .af-trade-dim { color: var(--af-c-text-dim); }
       .af-trade-row { display: flex; align-items: center; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
       .af-trade-input { width: 64px; padding: 3px 6px; background: var(--af-c-glass-panel); color: var(--af-c-text);
-        border: 1px solid var(--af-c-edge); border-radius: 4px; font: 12px var(--af-font-px); }
+        border: 1px solid var(--af-c-edge); border-radius:var(--af-r-2); font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); }
       .af-trade-input:focus { outline: 1px solid var(--af-c-gold); }
-      .af-trade-btn { cursor: pointer; padding: 3px 10px; border: 1px solid var(--af-c-moss); border-radius: 4px;
-        background: var(--af-c-glass-panel); color: var(--af-c-text); font: 12px var(--af-font-px); transition: filter .12s ease; }
+      .af-trade-btn { cursor: pointer; padding: 3px 10px; border: 1px solid var(--af-c-moss); border-radius:var(--af-r-2);
+        background: var(--af-c-glass-panel); color: var(--af-c-text); font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); transition:filter var(--af-d-instant) ease; }
       .af-trade-btn:hover { filter: brightness(1.15); }
       .af-trade-btn[disabled], .af-trade-btn.af-off { opacity: .45; cursor: not-allowed; }
       .af-trade-btn.pri { border-color: var(--af-c-gold); color: var(--af-c-gold); }
       .af-trade-btn.on { background: var(--af-c-moss); color: var(--af-c-light); border-color: var(--af-c-moss); }
       .af-trade-seg { display: inline-flex; gap: 0; }
       .af-trade-seg .af-trade-btn { border-radius: 0; }
-      .af-trade-seg .af-trade-btn:first-child { border-radius: 4px 0 0 4px; }
-      .af-trade-seg .af-trade-btn:last-child { border-radius: 0 4px 4px 0; }
-      .af-trade-card { border: 1px solid var(--af-c-edge); border-radius: 5px; padding: 6px 8px; margin: 6px 0;
+      .af-trade-seg .af-trade-btn { border-radius:var(--af-r-2); }
+      .af-trade-card { border: 1px solid var(--af-c-edge); border-radius:var(--af-r-2); padding: 6px 8px; margin: 6px 0;
         background: var(--af-c-black-35); }
-      .af-trade-hd { font-size: 11px; color: var(--af-c-gold); letter-spacing: .5px; margin: 10px 0 4px; }
-      .af-trade-fee { font-size: 10px; color: var(--af-c-text-dim); border-left: 2px solid var(--af-c-gold);
+      .af-trade-hd { font-size:var(--af-font-size-tiny); color: var(--af-c-gold); letter-spacing: .5px; margin: 10px 0 4px; }
+      .af-trade-fee { font-size:var(--af-font-size-micro); color: var(--af-c-text-dim); border-left: 2px solid var(--af-c-gold);
         padding-left: 6px; margin: 6px 0; line-height: 1.55; }
-      .af-trade-badge { display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 3px; border-radius: 8px;
-        background: var(--af-c-danger); color: var(--af-c-bg); font-size: 10px; text-align: center; }
-      .af-trade-chart-hd { font-size: 10px; color: var(--af-c-text-dim); display: flex; gap: 6px; align-items: baseline; }
-      .af-trade-list { max-height: 150px; overflow-y: auto; scrollbar-width: thin; font-size: 11px; }
+      .af-trade-badge { display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 3px; border-radius:var(--af-r-4);
+        background: var(--af-c-danger); color: var(--af-c-bg); font-size:var(--af-font-size-micro); text-align: center; }
+      .af-trade-chart-hd { font-size:var(--af-font-size-micro); color: var(--af-c-text-dim); display: flex; gap: 6px; align-items: baseline; }
+      .af-trade-list { max-height: 150px; overflow-y: auto; scrollbar-width: thin; font-size:var(--af-font-size-tiny); }
       .af-trade-line { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
       .af-trade-line .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .af-trade-ok { color: var(--af-c-success); }
       .af-trade-err { color: var(--af-c-danger); }
       .af-trade-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 116px; }
-      .af-trade-grid .af-trade-btn { padding: 3px 0; text-align: center; font-size: 12px; letter-spacing: -1px; }
+      .af-trade-grid .af-trade-btn { padding: 3px 0; text-align: center; font-size:var(--af-font-size-xs); letter-spacing: -1px; }
       .af-trade-grid .me { border-color: var(--af-c-gold); color: var(--af-c-gold); }
     `;
     document.head.appendChild(css);
@@ -355,39 +366,39 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     if (document.getElementById('af-login')) return;
     const css = document.createElement('style');
     css.textContent = `
-      #af-login { position: fixed; inset: 0; z-index: 200000; display: flex; align-items: center; justify-content: center;
+      #af-login { position: fixed; inset: 0; z-index:var(--af-z-login); display: flex; align-items: center; justify-content: center;
         background: var(--af-c-glass-bg-deep); font: 14px "Microsoft YaHei", sans-serif; }
       #af-login .box { width: 460px; max-width: 92vw; box-sizing: border-box; background: var(--af-c-panel-deep); border: 1px solid var(--af-c-panel);
-        border-radius: 12px; padding: 26px 26px; box-shadow: 0 12px 44px var(--af-c-black-60); }
-      #af-login h2 { margin: 0 0 4px; color: var(--af-c-gold); font-size: 22px; letter-spacing: 1px; }
-      #af-login p.sub, #af-login .sub { color: var(--af-c-text-dim); margin: 0 0 22px; font-size: 12px; line-height: 1.7; }
-      #af-login .back { cursor: pointer; color: var(--af-c-text-dim); font-size: 12px; margin: 0 0 14px; display: inline-block; }
+        border-radius:var(--af-r-6); padding: 26px 26px; box-shadow: 0 12px 44px var(--af-c-black-60); }
+      #af-login h2 { margin: 0 0 4px; color: var(--af-c-gold); font-size:var(--af-font-size-xl); letter-spacing: 1px; }
+      #af-login p.sub, #af-login .sub { color: var(--af-c-text-dim); margin: 0 0 22px; font-size:var(--af-font-size-xs); line-height: 1.7; }
+      #af-login .back { cursor: pointer; color: var(--af-c-text-dim); font-size:var(--af-font-size-xs); margin: 0 0 14px; display: inline-block; }
       #af-login .back:hover { color: var(--af-c-gold); }
       #af-login input { display: block; width: 100%; box-sizing: border-box; margin-bottom: 10px; padding: 8px 10px;
-        background: var(--af-c-bg); color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel); border-radius: 6px; outline: none; font-size: 14px; }
-      #af-login .btn { width: 100%; padding: 12px; border: 0; border-radius: 8px; font-size: 15px; cursor: pointer;
+        background: var(--af-c-bg); color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel); border-radius:var(--af-r-3); outline: none; font-size:var(--af-font-size-sm); }
+      #af-login .btn { width: 100%; padding: 12px; border: 0; border-radius:var(--af-r-4); font-size:var(--af-font-size-sm); cursor: pointer;
         margin-bottom: 12px; box-sizing: border-box; }
       #af-login .btn:active { transform: translateY(1px); }
       #af-login .btn-host { background: linear-gradient(180deg,var(--af-c-amber),var(--af-c-amber)); color: var(--af-c-bg); font-weight: bold;
-        font-size: 18px; padding: 16px; }
+        font-size:var(--af-font-size-lg); padding: 16px; }
       #af-login .btn-host:hover { background: linear-gradient(180deg,var(--af-c-amber),var(--af-c-amber)); }
-      #af-login .btn-join { background: var(--af-c-panel); color: var(--af-c-paper-hud); font-size: 18px; padding: 16px; }
+      #af-login .btn-join { background: var(--af-c-panel); color: var(--af-c-paper-hud); font-size:var(--af-font-size-lg); padding: 16px; }
       #af-login .btn-join:hover { background: var(--af-c-edge); }
       #af-login .btn-primary { background: var(--af-c-amber); color: var(--af-c-bg); font-weight: bold; }
       #af-login .btn-primary:hover { background: var(--af-c-amber); }
-      #af-login .btn-ghost { background: transparent; color: var(--af-c-text-dim); border: 1px solid var(--af-c-panel); font-size: 14px; }
-      #af-login .err { color: var(--af-c-danger); font-size: 12px; min-height: 16px; margin: 0 0 8px; }
-      #af-login .foot-hint { color: var(--af-c-text-dim); font-size: 11px; margin-top: 4px; text-align: center; }
-      #af-login .misc { color: var(--af-c-text-dim); font-size: 11px; margin-top: 14px; text-align: center; line-height: 1.7; }
+      #af-login .btn-ghost { background: transparent; color: var(--af-c-text-dim); border: 1px solid var(--af-c-panel); font-size:var(--af-font-size-sm); }
+      #af-login .err { color: var(--af-c-danger); font-size:var(--af-font-size-xs); min-height: 16px; margin: 0 0 8px; }
+      #af-login .foot-hint { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); margin-top: 4px; text-align: center; }
+      #af-login .misc { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); margin-top: 14px; text-align: center; line-height: 1.7; }
       #af-login .saves { display: flex; flex-direction: column; gap: 10px; }
-      #af-login .save { background: var(--af-c-bg); border: 1px solid var(--af-c-panel); border-radius: 8px; padding: 12px 14px;
+      #af-login .save { background: var(--af-c-bg); border: 1px solid var(--af-c-panel); border-radius:var(--af-r-4); padding: 12px 14px;
         cursor: pointer; text-align: left; }
       #af-login .save:hover { border-color: var(--af-c-gold); background: var(--af-c-panel-deep); }
-      #af-login .save .sn { color: var(--af-c-gold); font-size: 15px; font-weight: bold; margin-bottom: 4px; }
-      #af-login .save .sm { color: var(--af-c-text-dim); font-size: 12px; }
-      #af-login .save .cur { color: var(--af-c-amber); font-size: 11px; margin-left: 6px; }
+      #af-login .save .sn { color: var(--af-c-gold); font-size:var(--af-font-size-sm); font-weight: bold; margin-bottom: 4px; }
+      #af-login .save .sm { color: var(--af-c-text-dim); font-size:var(--af-font-size-xs); }
+      #af-login .save .cur { color: var(--af-c-amber); font-size:var(--af-font-size-tiny); margin-left: 6px; }
       #af-login .save.empty { opacity: .55; cursor: default; }
-      #af-login .warn { color: var(--af-c-gold); font-size: 12px; margin: 0 0 8px; }
+      #af-login .warn { color: var(--af-c-gold); font-size:var(--af-font-size-xs); margin: 0 0 8px; }
       /* —— 浮动按钮统一 hover 效果 —— */
       #af-market-btn:hover, #af-roster-btn:hover, #af-notice-btn:hover, #af-craft-btn:hover, #af-npc-btn:hover,
       #af-poi-btn:hover, #af-bigmap-btn:hover, #af-relay-btn:hover {
@@ -538,8 +549,8 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
           <a class="back" data-act="back">← 返回</a>
           <h2>🚪 加入房间</h2>
           <p class="sub">输入房主给你的6位房间码，或直接输入地址</p>
-          <input id="af-roomcode" placeholder="6位房间码（如 382915）" maxlength="6" style="text-align:center;font-size:24px;letter-spacing:8px;font-weight:bold;">
-          <div style="text-align:center;color:var(--af-c-text-dim);font-size:12px;margin:8px 0">—— 或手动输入地址 ——</div>
+          <input id="af-roomcode" placeholder="6位房间码（如 382915）" maxlength="6" style="text-align:center;font-size:var(--af-font-size-xl);letter-spacing:8px;font-weight:bold;">
+          <div style="text-align:center;color:var(--af-c-text-dim);font-size:var(--af-font-size-xs);margin:8px 0">—— 或手动输入地址 ——</div>
           <input id="af-srv" placeholder="如 http://your-server:8080" value="${esc(SERVER)}" maxlength="120">
           <div class="err" id="af-err"></div>
           <button class="btn btn-primary" id="af-join-btn">连接</button>
@@ -592,9 +603,9 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
         <div class="box" style="text-align:center;">
           <h2>🏡 乡村狂想曲 · 联机版</h2>
           <p class="sub">点击下方登录或注册，直接进入游戏</p>
-          <button class="btn btn-primary" id="af-enter-btn" style="width:100%;font-size:16px;">进入</button>
+          <button class="btn btn-primary" id="af-enter-btn" style="width:100%;font-size:var(--af-font-size-md);">进入</button>
           <a class="back" id="af-join-link" style="display:inline-block;margin-top:12px;">🚪 手动连接其他房间</a>
-          <div class="misc" id="af-room-info" style="text-align:left;margin-top:14px;font-size:12px;line-height:1.8"></div>
+          <div class="misc" id="af-room-info" style="text-align:left;margin-top:14px;font-size:var(--af-font-size-xs);line-height:1.8"></div>
           <div class="foot-hint">默认连接你当前打开的地址所在服务器</div>
         </div>`);
       AFUNI.on(d.querySelector('#af-enter-btn'), () => viewLogin(() => SERVER));
@@ -1992,7 +2003,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         scrollbar-width: thin; scrollbar-color: var(--af-scroll-thumb) transparent;
       }
       #af-chat-scroll::-webkit-scrollbar { width: 6px; }
-      #af-chat-scroll::-webkit-scrollbar-thumb { background: var(--af-scroll-thumb); border-radius: 3px; }
+      #af-chat-scroll::-webkit-scrollbar-thumb { background: var(--af-scroll-thumb); border-radius:var(--af-r-2); }
 
       .af-bubble {
         max-width: var(--af-msg-max-w); padding: var(--af-msg-pad);
@@ -2009,7 +2020,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       }
       .af-bubble .af-avatar {
         width: var(--af-avatar-size); height: var(--af-avatar-size);
-        border-radius: 50%; display: inline-flex; align-items: center; justify-content: center;
+        border-radius:var(--af-r-pill); display: inline-flex; align-items: center; justify-content: center;
         font-size: var(--af-font-size-xs); font-weight: var(--af-font-weight);
         background: var(--af-c-panel); color: var(--af-c-gold);
         border: 1px solid var(--af-c-edge); flex: none;
@@ -2078,7 +2089,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-chat-btn:active { transform: translateY(2px); box-shadow: none; }
       #af-chat-btn .af-dot {
         display: inline-block; width: 6px; height: 6px; margin-left: 6px;
-        border-radius: 50%; background: var(--af-new-badge); vertical-align: middle;
+        border-radius:var(--af-r-pill); background: var(--af-new-badge); vertical-align: middle;
       }
     `;
     document.head.appendChild(css);
@@ -2540,18 +2551,18 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     if (document.getElementById('af-diary-btn')) return;
     const css = document.createElement('style');
     css.textContent = `
-      #af-diary-btn { position: fixed; top: 78px; right: 10px; z-index: 99990; cursor: pointer;
-        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius: 6px;
-        padding: 5px 10px; font: 13px var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); }
+      #af-diary-btn { position: fixed; top: 78px; right: 10px; z-index:var(--af-z-rail); cursor: pointer;
+        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3);
+        padding: 5px 10px; font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); }
       #af-diary-btn:hover { background: var(--af-c-glass-solid); }
-      #af-diary { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 100000;
+      #af-diary { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index:var(--af-z-panel);
         width: 680px; max-width: 94vw; height: 440px; display: none; flex-direction: column;
-        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius: 10px;
+        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius:var(--af-r-5);
         box-shadow: 0 8px 30px var(--af-c-black-70), inset 0 0 0 1px var(--af-c-panel); font: 13px "Microsoft YaHei", sans-serif; }
       #af-diary .hd { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px;
         border-bottom: 1px solid var(--af-c-panel); }
-      #af-diary .hd b { color: var(--af-c-gold); font-size: 15px; }
-      #af-diary .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size: 16px; padding: 0 6px; }
+      #af-diary .hd b { color: var(--af-c-gold); font-size:var(--af-font-size-sm); }
+      #af-diary .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size:var(--af-font-size-md); padding: 0 6px; }
       #af-diary .hd .x:hover { color: var(--af-c-danger); }
       #af-diary .bd { display: flex; flex: 1; min-height: 0; }
       #af-diary .list { width: 170px; border-right: 1px solid var(--af-c-panel); overflow-y: auto; padding: 8px 0; }
@@ -2560,7 +2571,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-diary .list .it.on { background: var(--af-c-glow-gold-strong); border-left-color: var(--af-c-gold); color: var(--af-c-gold); }
       #af-diary .content { flex: 1; overflow-y: auto; padding: 14px 18px; color: var(--af-c-text); line-height: 1.7; white-space: pre-wrap; }
       #af-diary .empty { color: var(--af-c-text-dim); text-align: center; margin-top: 60px; }
-      #af-diary .foot { padding: 6px 14px; border-top: 1px solid var(--af-c-panel); color: var(--af-c-text-dim); font-size: 11px; }
+      #af-diary .foot { padding: 6px 14px; border-top: 1px solid var(--af-c-panel); color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); }
     `;
     document.head.appendChild(css);
     const btn = document.createElement('div');
@@ -2621,26 +2632,26 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     if (document.getElementById('af-agent-btn')) return;
     const css = document.createElement('style');
     css.textContent = `
-      #af-agent-btn, #af-interrupt-btn, #af-resume-btn, #af-card-btn { position: fixed; right: 10px; z-index: 99990; cursor: pointer;
-        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius: 6px;
-        padding: 5px 10px; font: 13px var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); }
+      #af-agent-btn, #af-interrupt-btn, #af-resume-btn, #af-card-btn { position: fixed; right: 10px; z-index:var(--af-z-rail); cursor: pointer;
+        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3);
+        padding: 5px 10px; font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); }
       #af-agent-btn { top: 46px; }
       #af-interrupt-btn { top: 142px; color: var(--af-c-danger); border-color: var(--af-c-wood); }
       #af-resume-btn { top: 142px; right: 88px; color: var(--af-c-success); border-color: var(--af-c-moss); }
       #af-agent-btn:hover, #af-interrupt-btn:hover, #af-resume-btn:hover { background: var(--af-c-glass-solid); }
-        #af-hud-agent { padding: 4px 10px; border-radius: 6px; font: 12px var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); max-width: 300px; }
+        #af-hud-agent { padding: 4px 10px; border-radius:var(--af-r-3); font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); max-width: 300px; }
         #af-hud-agent.on { background: var(--af-c-glass-moss); color: var(--af-c-success); border: 1px solid var(--af-c-moss); }
         #af-hud-agent.waiting { background: var(--af-c-glass-wood); color: var(--af-c-danger); border: 1px solid var(--af-c-wood-dark); }
         #af-hud-agent.off { background: var(--af-c-glass-panel); color: var(--af-c-text-dim); border: 1px solid var(--af-c-panel); }
       #af-map-layers { position: fixed; top: 630px; right: 10px; z-index: var(--af-z-rail,99990); display: flex; gap: 4px; }
       #af-map-layers button { cursor: pointer; background: var(--af-c-glass-panel); color: var(--af-c-text-dim);
-        border: 1px solid var(--af-c-panel); border-radius: 6px; padding: 3px 8px; font: 11px var(--af-font-px);
+        border: 1px solid var(--af-c-panel); border-radius:var(--af-r-3); padding: 3px 8px; font:var(--af-font-size-tiny)/var(--af-lh-base) var(--af-font-px);
         box-shadow: 0 2px 6px var(--af-c-black-40); }
       #af-map-layers button.on { background: var(--af-c-glass-moss); color: var(--af-c-gold); border-color: var(--af-c-moss); }
       #af-map-layers button:hover { background: var(--af-c-glass-solid); }
       /* ---------- 指挥面板（2026-10-03 重构：分区 + 对话流 + 行为流水时间线） ---------- */
       #af-agent {
-        position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 100000;
+        position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index:var(--af-z-panel);
         width: var(--af-panel-w-agent); max-width: 94vw; display: none; flex-direction: column;
         background: linear-gradient(180deg, var(--af-c-glass-solid), var(--af-c-glass-bg-deep));
         border: 1px solid var(--af-c-edge); border-top: 2px solid var(--af-c-amber);
@@ -2656,7 +2667,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-agent .hd b { color: var(--af-c-gold); font-size: var(--af-font-size-md); letter-spacing: .5px; }
       #af-agent .hd .af-live { display: inline-flex; align-items: center; gap: 5px; font-size: var(--af-font-size-xs); color: var(--af-c-text-dim); }
       #af-agent .hd .af-live i {
-        width: 7px; height: 7px; border-radius: 50%; background: var(--af-c-text-dim); font-style: normal;
+        width: 7px; height: 7px; border-radius:var(--af-r-pill); background: var(--af-c-text-dim); font-style: normal;
       }
       #af-agent .hd .af-live.on i { background: var(--af-c-success); box-shadow: 0 0 6px var(--af-c-success); }
       #af-agent .hd .af-live.on { color: var(--af-c-success); }
@@ -2667,7 +2678,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         max-height: 74vh; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--af-scroll-thumb) transparent;
       }
       #af-agent .bd::-webkit-scrollbar { width: 6px; }
-      #af-agent .bd::-webkit-scrollbar-thumb { background: var(--af-scroll-thumb); border-radius: 3px; }
+      #af-agent .bd::-webkit-scrollbar-thumb { background: var(--af-scroll-thumb); border-radius:var(--af-r-2); }
       #af-agent .bd p { margin: 0 0 var(--af-s-3); color: var(--af-c-text-dim); font-size: var(--af-font-size-xs); }
       #af-agent textarea {
         width: 100%; box-sizing: border-box; min-height: 62px; resize: none;
@@ -2710,7 +2721,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-timeline li { position: relative; padding: 0 0 var(--af-s-2) var(--af-s-3); font-size: var(--af-font-size-xs); color: var(--af-c-text); }
       #af-timeline li::before {
         content: ''; position: absolute; left: calc(-1 * var(--af-s-3) - 5px); top: 5px;
-        width: 8px; height: 8px; border-radius: 50%;
+        width: 8px; height: 8px; border-radius:var(--af-r-pill);
         background: var(--af-timeline-dot); border: 1px solid var(--af-c-panel-deep);
       }
       #af-timeline li.fail::before { background: var(--af-c-danger); }
@@ -2729,7 +2740,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       /* ---------- 人设卡面（village-life） ---------- */
       #af-card-btn { top: 110px !important; }
       #af-card-panel {
-        position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 100001;
+        position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index:var(--af-z-panel-hi);
         width: 340px; max-width: 94vw; display: none; flex-direction: column;
         background: linear-gradient(180deg, var(--af-c-glass-solid), var(--af-c-glass-bg-deep));
         border: 1px solid var(--af-c-edge); border-top: 2px solid var(--af-c-gold);
@@ -2742,12 +2753,12 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-card-panel .hd .x { cursor:pointer; color:var(--af-c-text-dim); padding:0 var(--af-s-1); }
       #af-card-panel .bd { padding:var(--af-s-4); line-height:1.65; max-height:70vh; overflow-y:auto; }
       #af-card-panel .card-name { font-size:var(--af-font-size-lg); color:var(--af-c-gold); margin-bottom:4px; }
-      #af-card-panel .card-tone { display:inline-block; font-size:10px; padding:1px 6px; border-radius:3px; margin-right:6px; }
-      #af-card-panel .card-hobby { color:var(--af-c-text-dim); font-size:11px; margin:6px 0; }
-      #af-card-panel .card-note { color:var(--af-c-light-soft); font-size:11px; margin:8px 0; padding:6px 8px; background:var(--af-c-black-35); border-radius:4px; }
-      #af-card-panel .card-score { font-size:11px; color:var(--af-c-text-dim); }
+      #af-card-panel .card-tone { display:inline-block; font-size:var(--af-font-size-micro); padding:1px 6px; border-radius:var(--af-r-2); margin-right:6px; }
+      #af-card-panel .card-hobby { color:var(--af-c-text-dim); font-size:var(--af-font-size-tiny); margin:6px 0; }
+      #af-card-panel .card-note { color:var(--af-c-light-soft); font-size:var(--af-font-size-tiny); margin:8px 0; padding:6px 8px; background:var(--af-c-black-35); border-radius:var(--af-r-2); }
+      #af-card-panel .card-score { font-size:var(--af-font-size-tiny); color:var(--af-c-text-dim); }
       #af-card-panel .btn-row { display:flex; gap:8px; margin-top:12px; }
-      #af-card-panel .btn-row div { cursor:pointer; padding:5px 14px; border-radius:4px; font-size:12px;
+      #af-card-panel .btn-row div { cursor:pointer; padding:5px 14px; border-radius:var(--af-r-2); font-size:var(--af-font-size-xs);
         transition: filter var(--af-d-fast) var(--af-m-in); }
       #af-card-panel .btn-row div:hover { filter: brightness(1.15); }
       #af-card-panel .btn-draw { background:var(--af-c-moss); color:var(--af-c-light); }
@@ -2790,15 +2801,15 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     rosterBtn.id = 'af-roster-btn';
     rosterBtn.textContent = '人物志';
     rosterBtn.title = '查看全村人物关系';
-    rosterBtn.style.cssText = 'position:fixed;right:10px;top:206px;z-index:99990;cursor:pointer;' +
-      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all 0.15s ease';
+    rosterBtn.style.cssText = 'position:fixed;right:10px;top:206px;z-index:var(--af-z-rail);cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+      'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(rosterBtn);
     document.body.appendChild(rosterBtn);
 
     const rosterPanel = document.createElement('div');
     rosterPanel.id = 'af-roster-panel';
-    rosterPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+    rosterPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     rosterPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全村人物志</b><span id="af-roster-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-roster-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(rosterPanel);
     aOn(rosterBtn, loadRoster);
@@ -2809,22 +2820,22 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     marketBtn.id = 'af-market-btn';
     marketBtn.textContent = '行情';
     marketBtn.title = '查看订单簿行情与最近成交';
-    marketBtn.style.cssText = 'position:fixed;right:10px;top:174px;z-index:99990;cursor:pointer;' +
-      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all 0.15s ease';
+    marketBtn.style.cssText = 'position:fixed;right:10px;top:174px;z-index:var(--af-z-rail);cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+      'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(marketBtn);
 
     const marketPanel = document.createElement('div');
     marketPanel.id = 'af-market-panel';
-    marketPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">市场 · 订单簿</b><span style="font-size:10px;color:var(--af-c-text-dim)">手续费 10%</span><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
+    marketPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+    marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">市场 · 订单簿</b><span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">手续费 10%</span><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
       '<div id="af-market-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">' +
-        '<select id="af-market-item" style="width:100%;margin-bottom:6px;padding:4px;background:var(--af-c-glass-panel);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:4px;font:12px var(--af-font-px)">' +
+        '<select id="af-market-item" style="width:100%;margin-bottom:6px;padding:4px;background:var(--af-c-glass-panel);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:var(--af-r-2);font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px)">' +
           '<option value="">物品表加载中…</option>' +
         '</select>' +
         '<div id="af-market-chart" style="margin:2px 0 6px"></div>' +
-        '<div id="af-market-quote" style="font-size:11px;color:var(--af-c-text-dim);margin:6px 0">加载中…</div>' +
-        '<div id="af-market-book" style="font-size:11px;color:var(--af-c-text-dim);max-height:180px;overflow-y:auto;border-top:1px dashed var(--af-c-edge);padding-top:6px">加载中…</div>' +
+        '<div id="af-market-quote" style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);margin:6px 0">加载中…</div>' +
+        '<div id="af-market-book" style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);max-height:180px;overflow-y:auto;border-top:1px dashed var(--af-c-edge);padding-top:6px">加载中…</div>' +
         '<div class="af-trade-hd">我的挂单</div>' +
         '<div id="af-market-mine" class="af-trade-list"><span class="af-trade-dim">加载中…</span></div>' +
         '<div class="af-trade-hd">挂单</div>' +
@@ -2833,19 +2844,19 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
             '<span class="af-trade-btn on" id="af-market-side-buy" data-side="buy">买入</span>' +
             '<span class="af-trade-btn" id="af-market-side-sell" data-side="sell">卖出</span>' +
           '</span>' +
-          '<span class="af-trade-dim" style="font-size:11px">价格</span>' +
+          '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">价格</span>' +
           '<input id="af-market-price" class="af-trade-input" type="number" min="1" step="1" placeholder="单价">' +
-          '<span class="af-trade-dim" style="font-size:11px">数量</span>' +
+          '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">数量</span>' +
           '<input id="af-market-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
         '</div>' +
         '<div class="af-trade-row">' +
           '<span class="af-trade-btn" id="af-market-bid1">用买一</span>' +
           '<span class="af-trade-btn" id="af-market-ask1">用卖一</span>' +
           '<span class="af-trade-btn pri" id="af-market-place">挂单</span>' +
-          '<span id="af-market-est" class="af-trade-dim" style="font-size:11px;margin-left:auto"></span>' +
+          '<span id="af-market-est" class="af-trade-dim" style="font-size:var(--af-font-size-tiny);margin-left:auto"></span>' +
         '</div>' +
         '<div class="af-trade-fee">系统收取 <b>10%</b> 成交手续费（回收销毁）：<b>卖方实收 90%</b>；买方按限价预留、成交价取挂单方价格，多预留的价差当场退回。挂单即冻结金币（买）/物品（卖），撤单原路退还。</div>' +
-        '<div id="af-market-warn" style="display:none;font-size:10px;color:var(--af-c-danger);line-height:1.5"></div>' +
+        '<div id="af-market-warn" style="display:none;font-size:var(--af-font-size-micro);color:var(--af-c-danger);line-height:1.5"></div>' +
       '</div>';
     document.body.appendChild(marketPanel);
     // af-trade: 面板立即显示（原实现 display 在 1.5s 的 setTimeout 里才置 flex，点「行情」有一秒半空白 = 「点了没反应」）
@@ -2895,7 +2906,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     /** af-trade: 迷你走势（7 日 OHLC 的收盘价折线；样本 <2 天不发假图） */
     function afMktSpark(rows) {
       const rs = (rows || []).filter(r => r && Number.isFinite(Number(r.close)));
-      if (!rs.length) return '<div class="af-trade-dim" style="font-size:10px">近 7 日没有成交，暂无走势</div>';
+      if (!rs.length) return '<div class="af-trade-dim" style="font-size:var(--af-font-size-micro)">近 7 日没有成交，暂无走势</div>';
       const w = 300, h = 42, pad = 3;
       const hi = Math.max.apply(null, rs.map(r => Number(r.high != null ? r.high : r.close)));
       const lo = Math.min.apply(null, rs.map(r => Number(r.low != null ? r.low : r.close)));
@@ -2906,8 +2917,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         return '<div class="af-trade-chart-hd"><span>今日成交</span><b>收 ' + Number(d.close) + '</b>' +
           '<span style="margin-left:auto">低 ' + lo + ' · 高 ' + hi + ' · 量 ' + (d.volume != null ? d.volume : '—') + '</span></div>' +
           '<div style="height:42px;display:flex;align-items:center;border-bottom:1px dashed var(--af-c-edge)">' +
-          '<span style="width:8px;height:8px;border-radius:50%;background:var(--af-c-gold);display:inline-block"></span>' +
-          '<span class="af-trade-dim" style="font-size:10px;margin-left:6px">仅 1 个交易日的数据，走势随成交积累</span></div>';
+          '<span style="width:8px;height:8px;border-radius:var(--af-r-pill);background:var(--af-c-gold);display:inline-block"></span>' +
+          '<span class="af-trade-dim" style="font-size:var(--af-font-size-micro);margin-left:6px">仅 1 个交易日的数据，走势随成交积累</span></div>';
       }
       const X = i => pad + (w - pad * 2) * (i / (rs.length - 1));
       const Y = v => pad + (h - pad * 2) * (1 - (v - lo) / span);
@@ -3099,14 +3110,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     noticeBtn.id = 'af-notice-btn';
     noticeBtn.textContent = '公告';
     noticeBtn.title = '查看全服公告';
-    noticeBtn.style.cssText = 'position:fixed;right:10px;top:270px;z-index:99990;cursor:pointer;' +
-      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all 0.15s ease';
+    noticeBtn.style.cssText = 'position:fixed;right:10px;top:270px;z-index:var(--af-z-rail);cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+      'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(noticeBtn);
 
     const noticePanel = document.createElement('div');
     noticePanel.id = 'af-notice-panel';
-    noticePanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+    noticePanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     noticePanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全服公告</b><span id="af-notice-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-notice-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(noticePanel);
     aOn(noticeBtn, () => { loadNotices(); toast('公告已加载，按 ESC 或点击空白处关闭', 'info'); noticePanel.style.pointerEvents = 'none'; noticePanel.style.opacity = '0.3'; setTimeout(() => { noticePanel.style.pointerEvents = ''; noticePanel.style.opacity = ''; noticePanel.style.display = 'flex'; }, 1500); });
@@ -3122,14 +3133,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         const r = await fetch(afApi('/af/notices?since=0&token=' + encodeURIComponent(token)));
         const j = await r.json();
         if (!j.ok || !j.notices || !j.notices.length) {
-          bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:12px">暂无公告。</p>';
+          bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:var(--af-font-size-xs)">暂无公告。</p>';
           return;
         }
         const kindLabel = ({festival:'节日',storm:'风暴',lease:'租约',regrow:'复生',system:'系统',generic:'通识'}) || {};
         bd.innerHTML = j.notices.map(n => {
           const k = kindLabel[n.kind] || n.kind || '';
           return '<div style="margin-bottom:8px;border-left:2px solid var(--af-c-gold);padding-left:8px">' +
-            '<span style="font-size:10px;color:var(--af-c-text-dim)">#' + n.seq + ' · ' + k + '</span>' +
+            '<span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">#' + n.seq + ' · ' + k + '</span>' +
             '<div>' + escHtml(n.text || '') + '</div></div>';
         }).join('');
       } catch (e) { bd.textContent = '加载失败'; }
@@ -3140,14 +3151,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     craftBtn.id = 'af-craft-btn';
     craftBtn.textContent = '加工';
     craftBtn.title = '料理台 artisan 加工（作物 -> 金币溢价）';
-    craftBtn.style.cssText = 'position:fixed;right:10px;top:238px;z-index:99990;cursor:pointer;' +
-      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all 0.15s ease';
+    craftBtn.style.cssText = 'position:fixed;right:10px;top:238px;z-index:var(--af-z-rail);cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+      'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(craftBtn);
 
     const craftPanel = document.createElement('div');
     craftPanel.id = 'af-craft-panel';
-    craftPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+    craftPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     craftPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">加工链</b><span id="af-craft-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
       '<div id="af-craft-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(craftPanel);
@@ -3242,7 +3253,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         return '<div class="af-trade-card" style="padding:5px 8px">' +
           '<div class="af-trade-line"><span class="nm"><b>' + escHtml(rc.name) + '</b> <span class="af-trade-dim">#' + escHtml(rc.id) + '</span></span>' +
           '<span class="af-trade-btn ' + (canDo ? '' : 'af-off') + ' af-craft-start" data-recipe="' + escHtml(rc.id) + '">开始</span></div>' +
-          '<div style="font-size:10px;line-height:1.55;color:var(--af-c-text-dim);word-break:break-word">' +
+          '<div style="font-size:var(--af-font-size-micro);line-height:1.55;color:var(--af-c-text-dim);word-break:break-word">' +
           inputStr + ' · ' + Math.round(Number(rc.ms) / 60000) + 'min · 产出 ×' + rc.mul + '</div>' +
           '</div>';
       }).join('') || '<span class="af-trade-dim">服务端未下发配方</span>';
@@ -3259,14 +3270,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     npcBtn.id = 'af-npc-btn';
     npcBtn.textContent = '日程';
     npcBtn.title = '查看全村 NPC 当前活动';
-    npcBtn.style.cssText = 'position:fixed;right:10px;top:302px;z-index:99990;cursor:pointer;' +
-      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
+    npcBtn.style.cssText = 'position:fixed;right:10px;top:302px;z-index:var(--af-z-rail);cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+      'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
     document.body.appendChild(npcBtn);
 
     const npcPanel = document.createElement('div');
     npcPanel.id = 'af-npc-panel';
-    npcPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+    npcPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     npcPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">NPC 日程</b><span id="af-npc-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-npc-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(npcPanel);
     aOn(npcBtn, () => { loadNpcSchedule(); toast('NPC 行程已加载，按 ESC 或点击空白处关闭', 'info'); npcPanel.style.pointerEvents = 'none'; npcPanel.style.opacity = '0.3'; setTimeout(() => { npcPanel.style.pointerEvents = ''; npcPanel.style.opacity = ''; npcPanel.style.display = 'flex'; }, 1500); });
@@ -3284,10 +3295,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           (j.weather ? ' · ' + escHtml(j.weather) : '') + (j.festival ? ' · ' + escHtml(j.festival) : '') + '</div>';
         if (j.npcs && j.npcs.length) {
           html += j.npcs.slice(0, 12).map(n =>
-            '<div style="margin-bottom:4px;font-size:11px"><b>' + escHtml(n.name || n.id) + '</b>：' + escHtml(n.activity || n.scene || '') + '</div>'
+            '<div style="margin-bottom:4px;font-size:var(--af-font-size-tiny)"><b>' + escHtml(n.name || n.id) + '</b>：' + escHtml(n.activity || n.scene || '') + '</div>'
           ).join('');
         } else {
-          html += '<div style="font-size:11px;color:var(--af-c-text-dim)">暂无 NPC 活动数据</div>';
+          html += '<div style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">暂无 NPC 活动数据</div>';
         }
         bd.innerHTML = html;
       } catch (e) { bd.textContent = '加载失败'; }
@@ -3301,7 +3312,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         // Pull online players from the latest observe state
         const state = window._afState || {};
         const players = state.players || [];
-        if (!players.length) { bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:12px">暂无在线玩家。村长们都在你家种地呢。</p>'; return; }
+        if (!players.length) { bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:var(--af-font-size-xs)">暂无在线玩家。村长们都在你家种地呢。</p>'; return; }
         bd.innerHTML = players.map(p => {
           const nick = escHtml(p.nick || '村民');
           const scene = escHtml(p.scene || '?');
@@ -3309,10 +3320,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           if (p.relation) {
             const colors = { '陌生人':'#888','好友':'#4a8a4a','知己':'#3a6aaa','伴侣':'#aa3a6a' }; /* af-color-allow: 关系语义色板（数据 LUT，token 无对应族，白字对比度依赖其深色） */
             const col = colors[p.relation] || '#888'; /* af-color-allow: 同上（数据字面量，非 UI chrome） */
-            relBadge = ` <span style="font-size:10px;padding:1px 5px;border-radius:3px;background:${col};color:var(--af-c-light)">${escHtml(p.relation)}</span>`;
+            relBadge = ` <span style="font-size:var(--af-font-size-micro);padding:1px 5px;border-radius:var(--af-r-2);background:${col};color:var(--af-c-light)">${escHtml(p.relation)}</span>`;
           }
-          return `<div style="margin-bottom:8px"><b>${nick}</b>${relBadge}<br><span style="font-size:11px;color:var(--af-c-text-dim)">场景 ${scene}</span></div>`;
-        }).join('') + '<hr style="border-color:var(--af-c-edge);margin:10px 0"><p style="font-size:11px;color:var(--af-c-text-dim)">更多关系数据随游戏推进解锁。</p>';
+          return `<div style="margin-bottom:8px"><b>${nick}</b>${relBadge}<br><span style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">场景 ${scene}</span></div>`;
+        }).join('') + '<hr style="border-color:var(--af-c-edge);margin:10px 0"><p style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">更多关系数据随游戏推进解锁。</p>';
       } catch (e) { bd.textContent = '加载失败'; }
     }
 
@@ -3327,7 +3338,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         // 已持有卡（含本次会话内刚抽）即标记，避免欢迎引导重复弹抽卡提示
         if (j.ok && j.hasCard) window._afHasDrawnCard = true;
         if (!j.ok || !j.hasCard) {
-          bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:12px">还没抽到卡。点下面「抽卡」随机获取。</p>' +
+          bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:var(--af-font-size-xs)">还没抽到卡。点下面「抽卡」随机获取。</p>' +
             '<div class="btn-row"><div class="btn-draw" id="af-card-draw-btn">抽卡</div></div>';
           aOn(document.getElementById('af-card-draw-btn'), doDraw);
           return;
@@ -3339,13 +3350,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         for (const [k, v] of Object.entries(c.scores)) {
           const bar = Math.abs(v) * 3; // -30..30 mapped to px width
           const col = v >= 0 ? 'var(--af-c-success)' : 'var(--af-c-danger)';
-          scoreHtml += `<span style="display:inline-block;margin-right:8px;font-size:10px">${k} `;
-          scoreHtml += `<span style="display:inline-block;width:${bar}px;height:4px;background:${col};vertical-align:middle;border-radius:2px"></span></span>`;
+          scoreHtml += `<span style="display:inline-block;margin-right:8px;font-size:var(--af-font-size-micro)">${k} `;
+          scoreHtml += `<span style="display:inline-block;width:${bar}px;height:4px;background:${col};vertical-align:middle;border-radius:var(--af-r-1)"></span></span>`;
         }
         bd.innerHTML = `
           <div class="card-name">${c.name}</div>
           <div style="text-align:center;margin:8px 0">
-            <img id="af-card-img" src="" alt="人设卡面" style="max-width:200px;max-height:300px;border-radius:6px;border:1px solid var(--af-c-edge);object-fit:contain;background:var(--af-c-black-35)" />
+            <img id="af-card-img" src="" alt="人设卡面" style="max-width:200px;max-height:300px;border-radius:var(--af-r-3);border:1px solid var(--af-c-edge);object-fit:contain;background:var(--af-c-black-35)" />
           </div>
           <span class="card-tone" style="background:${toneBg};color:var(--af-c-light)">${c.tone}</span>
           <span class="card-score">总分 ${c.total > 0 ? '+' : ''}${c.total}</span>
@@ -3392,6 +3403,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     // 双击接管机制：单按零反应，防误触；1秒内链式双击=取消本次托管
     let _lastKeyTime = 0;
     window.addEventListener('keydown', (e) => {
+      // 输入框里连打两个字符不该被当成「取消托管」：聊天/私聊/API Key 框全在这个风险面上
+      const tt = e.target;
+      if (tt && (tt.tagName === 'INPUT' || tt.tagName === 'TEXTAREA' || tt.isContentEditable)) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return; // 组合键不算连按
       const now = Date.now();
       if (now - _lastKeyTime <= 1000) {
         // Chain double-click detected → dismiss hosting
@@ -3455,7 +3470,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const tcss = document.createElement('style');
       tcss.textContent = `
         #af-npc-ticker { position: fixed; bottom: 120px; left: 10px; z-index: 99989; max-width: 260px;
-          padding: 6px 10px; border-radius: 8px; background: var(--af-c-glass-bg); color: var(--af-c-text);
+          padding: 6px 10px; border-radius:var(--af-r-4); background: var(--af-c-glass-bg); color: var(--af-c-text);
           font: 12px/1.5 'Microsoft YaHei', sans-serif; pointer-events: none; opacity: 0; transition: opacity .4s; }
         #af-npc-ticker.show { opacity: 1; }
         #af-npc-ticker .who { color: var(--af-c-success); font-weight: 600; }
@@ -3483,7 +3498,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const vcss = document.createElement('style');
       vcss.textContent = `
         #af-village-today { position: fixed; bottom: 92px; left: 10px; z-index: 99988; max-width: 300px;
-          padding: 5px 9px; border-radius: 8px; background: var(--af-c-glass-bg); color: var(--af-c-text);
+          padding: 5px 9px; border-radius:var(--af-r-4); background: var(--af-c-glass-bg); color: var(--af-c-text);
           font: 12px/1.4 'Microsoft YaHei', sans-serif; pointer-events: none; }
         #af-village-today .fx { color: var(--af-c-gold); font-weight: 600; }
       `;
@@ -3560,13 +3575,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const vcss = document.createElement('style');
       vcss.textContent = `
         #af-visual-panel { position: fixed; top: 86px; left: 10px; z-index: 99987; width: 230px;
-          background: var(--af-c-glass-bg); color: var(--af-c-text); border: 1px solid var(--af-c-edge); border-radius: 8px;
+          background: var(--af-c-glass-bg); color: var(--af-c-text); border: 1px solid var(--af-c-edge); border-radius:var(--af-r-4);
           font: 12px/1.5 var(--af-font-px); }
         #af-visual-panel .hd { padding: 6px 10px; background: var(--af-c-glass-bg-solid); border-bottom: 1px solid var(--af-c-panel);
           display: flex; justify-content: space-between; align-items: center; cursor: pointer; }
         #af-visual-panel .sec { padding: 6px 10px; border-bottom: 1px solid var(--af-c-panel-deep); }
         #af-visual-panel .sec:last-child { border-bottom: none; }
-        #af-visual-panel .tt { color: var(--af-c-text-dim); font-size: 11px; margin-bottom: 3px; }
+        #af-visual-panel .tt { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); margin-bottom: 3px; }
         #af-visual-panel .line { margin: 2px 0; }
         #af-visual-panel .cam { color: var(--af-c-success); }
         #af-visual-panel .muted { color: var(--af-c-text-dim); }
@@ -3580,7 +3595,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         '<div class="sec"><div class="tt">动物（点击刷新）</div><div id="af-vp-animals" class="line muted">…</div></div>' +
         '<div class="sec"><div class="tt">庭院榜</div><div id="af-vp-decor" class="line muted">…</div></div>' +
         '<div class="sec"><div class="tt">回放（M1.4 确定性）</div><div id="af-vp-replay" class="line muted">…</div>' +
-        '<button id="af-vp-replay-btn" style="margin-top:4px;padding:3px 8px;background:var(--af-c-panel-deep);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:4px;cursor:pointer;font:11px var(--af-font-px);">刷新回放时间线</button></div>';
+        '<button id="af-vp-replay-btn" style="margin-top:4px;padding:3px 8px;background:var(--af-c-panel-deep);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:var(--af-r-2);cursor:pointer;font:var(--af-font-size-tiny)/var(--af-lh-base) var(--af-font-px);">刷新回放时间线</button></div>';
       document.body.appendChild(vp);
       AFUNI.on(vp.querySelector('#af-vp-x'), () => { vp.classList.toggle('collapsed'); vp.querySelector('#af-vp-x').textContent = vp.classList.contains('collapsed') ? '▸' : '▾'; }, { cls: false });
 
@@ -3658,44 +3673,44 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       if (document.getElementById('af-onboard')) return;
       const ocss = document.createElement('style');
       ocss.textContent = `
-      #af-onboard { position: fixed; inset: 0; z-index: 100200; display: none;
+      #af-onboard { position: fixed; inset: 0; z-index:var(--af-z-modal); display: none;
          align-items: center; justify-content: center; background: var(--af-c-black-60); /* 遮罩走 tokens 变量（tokens 无 --af-c-overlay，用 black-60 同 dialog scrim） */ }
       #af-ob-card { width: 560px; max-width: 94vw; max-height: 88vh; overflow: auto; display: flex; flex-direction: column;
         background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep));
-        border: 2px solid var(--af-c-wood); border-radius: 12px;
+        border: 2px solid var(--af-c-wood); border-radius:var(--af-r-6);
         box-shadow: 0 10px 40px var(--af-c-black-70); font: 13px "Microsoft YaHei", sans-serif; }
       #af-ob-card .hd { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px;
         border-bottom: 1px solid var(--af-c-panel); }
-      #af-ob-card .hd b { color: var(--af-c-gold); font-size: 16px; }
-      #af-ob-card .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size: 18px; padding: 0 6px; }
+      #af-ob-card .hd b { color: var(--af-c-gold); font-size:var(--af-font-size-md); }
+      #af-ob-card .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size:var(--af-font-size-lg); padding: 0 6px; }
       #af-ob-card .hd .x:hover { color: var(--af-c-danger); }
       #af-ob-card .bd { padding: 14px 16px; color: var(--af-c-text); line-height: 1.75; }
       #af-ob-steps { display: flex; gap: 6px; margin-bottom: 12px; }
-      #af-ob-steps .st { flex: 1; padding: 6px 4px; text-align: center; font-size: 12px; border-radius: 6px;
+      #af-ob-steps .st { flex: 1; padding: 6px 4px; text-align: center; font-size:var(--af-font-size-xs); border-radius:var(--af-r-3);
         background: var(--af-c-bg); color: var(--af-c-text-dim); border: 1px solid var(--af-c-panel); }
       #af-ob-steps .st.cur { background: var(--af-c-glass-moss); color: var(--af-c-gold); border-color: var(--af-c-moss); font-weight: bold; }
       #af-ob-steps .st.done { color: var(--af-c-success); border-color: var(--af-c-moss); }
       #af-ob-field { margin-bottom: 9px; }
-      #af-ob-field label { display: block; font-size: 11px; color: var(--af-c-text-dim); margin-bottom: 3px; }
+      #af-ob-field label { display: block; font-size:var(--af-font-size-tiny); color: var(--af-c-text-dim); margin-bottom: 3px; }
       #af-ob-field input { width: 100%; box-sizing: border-box; padding: 7px 9px; background: var(--af-c-bg);
-        color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel); border-radius: 6px;
+        color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel); border-radius:var(--af-r-3);
         font: 13px "Microsoft YaHei", sans-serif; outline: none; }
       #af-ob-field input:focus { border-color: var(--af-c-moss); }
       #af-ob-row { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
-      #af-ob-card .btn { flex: 1; min-width: 110px; padding: 9px; border: 0; border-radius: 6px;
-        font-size: 13px; cursor: pointer; background: var(--af-c-bg); color: var(--af-c-text);
+      #af-ob-card .btn { flex: 1; min-width: 110px; padding: 9px; border: 0; border-radius:var(--af-r-3);
+        font-size:var(--af-font-size-xs); cursor: pointer; background: var(--af-c-bg); color: var(--af-c-text);
         border: 1px solid var(--af-c-panel); }
       #af-ob-card .btn-primary { background: var(--af-c-amber); color: var(--af-c-bg); font-weight: bold; border-color: var(--af-c-amber); }
       #af-ob-card .btn-primary:hover { filter: brightness(1.1); }
       #af-ob-card .btn:disabled { opacity: .5; cursor: not-allowed; }
-      #af-ob-msg { margin-top: 10px; font-size: 12px; min-height: 18px; }
+      #af-ob-msg { margin-top: 10px; font-size:var(--af-font-size-xs); min-height: 18px; }
       #af-ob-msg.ok { color: var(--af-c-success); }
       #af-ob-msg.err { color: var(--af-c-danger); }
       #af-ob-msg.warn { color: var(--af-c-gold); }
-      #af-ob-msg .d { display: block; margin-top: 3px; color: var(--af-c-text-dim); font-size: 11px; word-break: break-all; }
+      #af-ob-msg .d { display: block; margin-top: 3px; color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); word-break: break-all; }
       #af-ob-foot { padding: 10px 16px; border-top: 1px solid var(--af-c-panel); display: flex; gap: 8px; align-items: center; }
       #af-ob-foot .btn { flex: 0 0 auto; min-width: 84px; }
-      #af-ob-status { font-size: 11px; color: var(--af-c-text-dim); margin-right: auto; }
+      #af-ob-status { font-size:var(--af-font-size-tiny); color: var(--af-c-text-dim); margin-right: auto; }
       #af-hud-agent.hintable { cursor: pointer; border-color: var(--af-c-amber) !important; color: var(--af-c-gold) !important; }
       #af-hud-agent.hintable:hover { background: var(--af-c-glass-solid); }
       `;
@@ -4479,57 +4494,57 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     if (document.getElementById('af-task-btn')) return;
     const css = document.createElement('style');
     css.textContent = `
-      #af-task-btn { position: fixed; top: 46px; left: 10px; z-index: 99990; cursor: pointer;
-        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius: 6px;
+      #af-task-btn { position: fixed; top: 46px; left: 10px; z-index:var(--af-z-rail); cursor: pointer;
+        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3);
         padding: 5px 10px; font: 13px "Microsoft YaHei", sans-serif; box-shadow: 0 2px 6px var(--af-c-black-40); }
       #af-task-btn:hover { background: var(--af-c-glass-solid); }
-      #af-task-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 100000;
+      #af-task-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index:var(--af-z-panel);
         width: 460px; max-width: 94vw; display: none; flex-direction: column;
-        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius: 10px;
+        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius:var(--af-r-5);
         box-shadow: 0 8px 30px var(--af-c-black-70); font: 13px "Microsoft YaHei", sans-serif; }
       #af-task-panel .hd { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--af-c-panel); }
-      #af-task-panel .hd b { color: var(--af-c-gold); font-size: 15px; }
-      #af-task-panel .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size: 16px; padding: 0 6px; }
+      #af-task-panel .hd b { color: var(--af-c-gold); font-size:var(--af-font-size-sm); }
+      #af-task-panel .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size:var(--af-font-size-md); padding: 0 6px; }
       #af-task-list { padding: 10px 14px; max-height: 380px; overflow-y: auto; }
-      #af-task-list .tl-sum { color: var(--af-c-gold); font-size: 12px; padding: 2px 4px 8px; }
-      #af-task-list .tl-chap { color: var(--af-c-text-dim); font-size: 11px; letter-spacing: 1px; margin: 8px 0 4px; border-bottom: 1px dashed var(--af-c-panel); }
-      #af-task-list .tl-ch { margin-bottom: 5px; border-left: 3px solid var(--af-c-wood); background: var(--af-c-white-04); border-radius: 6px; }
+      #af-task-list .tl-sum { color: var(--af-c-gold); font-size:var(--af-font-size-xs); padding: 2px 4px 8px; }
+      #af-task-list .tl-chap { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); letter-spacing: 1px; margin: 8px 0 4px; border-bottom: 1px dashed var(--af-c-panel); }
+      #af-task-list .tl-ch { margin-bottom: 5px; border-left: 3px solid var(--af-c-wood); background: var(--af-c-white-04); border-radius:var(--af-r-3); }
       #af-task-list .tl-ch.locked { opacity: .5; border-left-color: var(--af-c-panel); }
-      #af-task-list .tl-ch-bar { padding: 7px 10px; cursor: pointer; font-size: 12px; }
+      #af-task-list .tl-ch-bar { padding: 7px 10px; cursor: pointer; font-size:var(--af-font-size-xs); }
       #af-task-list .tl-ch-bar b { color: var(--af-c-paper); }
-      #af-task-list .tl-ch-prog { color: var(--af-c-text-dim); font-size: 11px; }
-      #af-task-list .tl-ch-fin { color: var(--af-c-moss); font-size: 11px; }
-      #af-task-list .tl-ch-lock { color: var(--af-c-text-dim); font-size: 10px; }
-      #af-task-list .tl-ch-theme { color: var(--af-c-gold); font-size: 10px; margin-left: 6px; }
-      #af-task-list .tl-ch-next { padding: 0 10px 6px; color: var(--af-c-gold); font-size: 11px; }
+      #af-task-list .tl-ch-prog { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); }
+      #af-task-list .tl-ch-fin { color: var(--af-c-moss); font-size:var(--af-font-size-tiny); }
+      #af-task-list .tl-ch-lock { color: var(--af-c-text-dim); font-size:var(--af-font-size-micro); }
+      #af-task-list .tl-ch-theme { color: var(--af-c-gold); font-size:var(--af-font-size-micro); margin-left: 6px; }
+      #af-task-list .tl-ch-next { padding: 0 10px 6px; color: var(--af-c-gold); font-size:var(--af-font-size-tiny); }
       #af-task-list .tl-ch-body { padding: 2px 10px 8px; }
-      #af-task-list .tl-st { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 4px 6px; margin: 2px 0; border-radius: 4px; background: var(--af-c-white-04); font-size: 11px; }
+      #af-task-list .tl-st { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 4px 6px; margin: 2px 0; border-radius:var(--af-r-2); background: var(--af-c-white-04); font-size:var(--af-font-size-tiny); }
       #af-task-list .tl-st.done { opacity: .55; }
       #af-task-list .tl-st-n { color: var(--af-c-paper); font-weight: 600; }
       #af-task-list .tl-st-d { color: var(--af-c-text-dim); flex: 1; min-width: 120px; }
       #af-task-list .tl-st-p { color: var(--af-c-gold); }
       #af-task-list .tl-st-r { color: var(--af-c-moss); }
-      #af-task-list .tl-it { padding: 8px 10px; margin-bottom: 6px; background: var(--af-c-white-04); border-radius: 6px; border-left: 3px solid var(--af-c-wood); }
+      #af-task-list .tl-it { padding: 8px 10px; margin-bottom: 6px; background: var(--af-c-white-04); border-radius:var(--af-r-3); border-left: 3px solid var(--af-c-wood); }
       #af-task-list .tl-it.done { opacity: .55; border-left-color: var(--af-c-moss); }
       #af-task-list .tl-it b { color: var(--af-c-paper); }
-      #af-task-list .tl-desc { color: var(--af-c-text-dim); font-size: 11px; margin-left: 6px; }
+      #af-task-list .tl-desc { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); margin-left: 6px; }
       #af-task-list .tl-prog { float: right; color: var(--af-c-gold); }
-      #af-task-list .tl-reward { display: block; color: var(--af-c-moss); font-size: 11px; margin-top: 3px; }
-      #af-social-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 100000;
+      #af-task-list .tl-reward { display: block; color: var(--af-c-moss); font-size:var(--af-font-size-tiny); margin-top: 3px; }
+      #af-social-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index:var(--af-z-panel);
         width: 360px; max-width: 92vw; display: none; flex-direction: column;
-        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius: 10px;
+        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius:var(--af-r-5);
         box-shadow: 0 8px 30px var(--af-c-black-70); font: 13px "Microsoft YaHei", sans-serif; }
       #af-social-panel .hd { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; border-bottom: 1px solid var(--af-c-panel); }
-      #af-social-panel .hd b { color: var(--af-c-gold); font-size: 15px; }
-      #af-social-panel .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size: 16px; padding: 0 6px; }
+      #af-social-panel .hd b { color: var(--af-c-gold); font-size:var(--af-font-size-sm); }
+      #af-social-panel .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size:var(--af-font-size-md); padding: 0 6px; }
       #af-social-panel .bd { padding: 12px 14px; color: var(--af-c-text); }
       #af-social-panel input, #af-social-panel select { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 7px 9px;
-        background: var(--af-c-bg); color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel); border-radius: 6px; font: 13px "Microsoft YaHei", sans-serif; outline: none; }
+        background: var(--af-c-bg); color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel); border-radius:var(--af-r-3); font: 13px "Microsoft YaHei", sans-serif; outline: none; }
       #af-social-panel .row { display: flex; gap: 8px; margin-bottom: 8px; }
-      #af-social-panel .btn { flex: 1; padding: 8px; border: 0; border-radius: 6px; font-size: 13px; cursor: pointer; color: var(--af-c-bg); }
+      #af-social-panel .btn { flex: 1; padding: 8px; border: 0; border-radius:var(--af-r-3); font-size:var(--af-font-size-xs); cursor: pointer; color: var(--af-c-bg); }
       #af-social-panel .btn-g { background: var(--af-c-amber); }
       #af-social-panel .btn-b { background: var(--af-c-sky-deep); color: var(--af-c-light-soft); }
-      #af-social-panel .st { color: var(--af-c-text-dim); font-size: 12px; min-height: 16px; }
+      #af-social-panel .st { color: var(--af-c-text-dim); font-size:var(--af-font-size-xs); min-height: 16px; }
     `;
     document.head.appendChild(css);
     // 📜 任务按钮 + 面板
@@ -4867,20 +4882,20 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
 
     // 总览 + 偷菜说明
     h += '<div class="af-trade-card">' +
-      '<div style="font-size:11px">我的地 <b>' + (s.minePlots != null ? s.minePlots : '?') + '</b>　' +
+      '<div style="font-size:var(--af-font-size-tiny)">我的地 <b>' + (s.minePlots != null ? s.minePlots : '?') + '</b>　' +
       '我的熟 <b class="af-trade-ok">' + (s.ripeMine != null ? s.ripeMine : '?') + '</b>　' +
       '别人熟 <b>' + (s.ripeOthers != null ? s.ripeOthers : '?') + '</b>　' +
       '可偷 <b class="af-trade-err">' + steal + '</b> 株</div>' +
       '<div class="af-trade-fee" style="margin:6px 0 0">偷菜：<b>别人成熟</b>的作物也能收（单次最多 5 株），收完作物消失、归属不变；' +
       '但<b>不能给别人种地</b> —— 播种只认「你自己犁过的地」，落在别人地里的播种会被服务端丢弃并回执。<br>' +
       '生长按游戏日推进：<b>第 growDay/days 天</b>成熟，成熟后才能收获。</div>' +
-      (afFarm.err ? '<div class="af-trade-err" style="font-size:10px;margin-top:4px">' + escHtml(afFarm.err) + '</div>' : '') +
+      (afFarm.err ? '<div class="af-trade-err" style="font-size:var(--af-font-size-micro);margin-top:4px">' + escHtml(afFarm.err) + '</div>' : '') +
       '</div>';
 
     // 目标格选择（3×3 邻格；服务端要求「站在目标相邻格」）
     h += '<div class="af-trade-hd">目标格（你周围）</div>';
     if (!me) {
-      h += '<div class="af-trade-dim" style="font-size:11px">取不到你的位置 —— 进村后（或移动一步）再打开。</div>';
+      h += '<div class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">取不到你的位置 —— 进村后（或移动一步）再打开。</div>';
     } else {
       h += '<div class="af-trade-row" style="align-items:flex-start;gap:10px">' +
         '<div class="af-trade-grid">' + AF_FARM_DIRS.map(d => {
@@ -4888,7 +4903,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           const lbl = (d[0] === 0 && d[1] === 0) ? '·' : (d[1] < 0 ? '↑' : d[1] > 0 ? '↓' : '') + (d[0] < 0 ? '←' : d[0] > 0 ? '→' : '');
           return '<span class="af-trade-btn ' + (on ? 'on me' : '') + '" data-fdx="' + d[0] + '" data-fdy="' + d[1] + '">' + (lbl || '·') + '</span>';
         }).join('') + '</div>' +
-        '<div style="flex:1;font-size:11px;line-height:1.5">' +
+        '<div style="flex:1;font-size:var(--af-font-size-tiny);line-height:1.5">' +
           '选中 <b>(' + (cell ? cell.gx : '?') + ',' + (cell ? cell.gy : '?') + ')</b>' +
           (cropPlot
             ? '<br>' + escHtml(cropPlot.cropName || nameOf(cropPlot.cropId)) +
@@ -4912,7 +4927,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     const seeds = afFarmSeedList();
     if (!afFarm.seed && seeds.length) afFarm.seed = seeds[0].id;
     h += '<div class="af-trade-row">' +
-      '<span class="af-trade-dim" style="font-size:11px">播种</span>' +
+      '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">播种</span>' +
       '<select id="af-farm-seed" class="af-trade-input" style="width:auto;max-width:150px">' +
         (seeds.length ? seeds.map(it => '<option value="' + it.id + '"' + (it.id === afFarm.seed ? ' selected' : '') + '>' +
           escHtml(it.name) + '（持有' + (afHold(it.id) == null ? '?' : afHold(it.id)) + '）</option>').join('')
@@ -4936,7 +4951,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         (p.watered ? ' · 已浇' : '') + (p.mine ? '' : ' · ' + escHtml(p.ownerNick || afNickOf(p.owner))) + '</span></span>' +
         (p.ripe ? '<span class="af-trade-btn pri" data-harvest="' + p.x + ',' + p.y + '">' + (can ? '收' : '偷') + '</span>' : '') +
         '</div>';
-    }).join('') + (emptyMine ? '<div class="af-trade-dim" style="font-size:10px">另有 ' + emptyMine + ' 块自己的空地待播种</div>' : '')
+    }).join('') + (emptyMine ? '<div class="af-trade-dim" style="font-size:var(--af-font-size-micro)">另有 ' + emptyMine + ' 块自己的空地待播种</div>' : '')
       : '<span class="af-trade-dim">' + (afFarm.err ? escHtml(afFarm.err) : (emptyMine ? '有 ' + emptyMine + ' 块自己的空地待播种' : '还没有可显示的地块')) + '</span>') + '</div>';
 
     // 洒水器
@@ -4945,7 +4960,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       '<span class="af-trade-btn" data-buy="' + sp.id + '">' + escHtml(nameOf(sp.id)) + ' ' + sp.price + '币' +
       '<span class="af-trade-dim"> 持有' + (afHold(sp.id) == null ? '?' : afHold(sp.id)) + '</span></span>').join('') + '</div>';
     h += '<div class="af-trade-row"><span class="af-trade-btn" data-act="place-sprinkler">安装到选中格</span>' +
-      '<span class="af-trade-dim" style="font-size:10px">每天自动浇水 2 次；覆盖：初级 3×3 · 中级 5×5 · 高级 7×7</span></div>';
+      '<span class="af-trade-dim" style="font-size:var(--af-font-size-micro)">每天自动浇水 2 次；覆盖：初级 3×3 · 中级 5×5 · 高级 7×7</span></div>';
     h += '<div class="af-trade-list">' + (afFarm.sprinklers.length
       ? afFarm.sprinklers.map(sp => '<div class="af-trade-line"><span class="nm">💧 (' + sp.x + ',' + sp.y + ') 覆盖 ' +
           (AF_SPRINKLER_RANGE[sp.range] || (sp.range + '×' + sp.range)) + ' <span class="af-trade-dim">' + escHtml(sp.ownerNick || afNickOf(sp.owner)) + '</span></span></div>').join('')
@@ -4955,17 +4970,17 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     h += '<div class="af-trade-hd">打铁炉回炉</div>';
     const woodPrice = (afItemOf(18) || {}).sellPrice || 2;
     h += '<div class="af-trade-row">' +
-      '<span class="af-trade-dim" style="font-size:11px">木材 持有 ' + (afHold(18) == null ? '?' : afHold(18)) + '</span>' +
+      '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">木材 持有 ' + (afHold(18) == null ? '?' : afHold(18)) + '</span>' +
       '<input id="af-farm-rec-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
       '<span class="af-trade-btn" data-act="recycle">回炉</span>' +
-      '<span class="af-trade-dim" style="font-size:10px">约 ' + woodPrice + ' 金币/个（回收价低于订单簿卖方实收 90%）</span>' +
+      '<span class="af-trade-dim" style="font-size:var(--af-font-size-micro)">约 ' + woodPrice + ' 金币/个（回收价低于订单簿卖方实收 90%）</span>' +
       '</div>';
 
     bd.innerHTML = h;
     if (afActBlocked) {
       const w = document.createElement('div');
       w.className = 'af-trade-err';
-      w.style.cssText = 'font-size:10px;line-height:1.5;margin-top:8px';
+      w.style.cssText = 'font-size:var(--af-font-size-micro);line-height:1.5;margin-top:8px';
       w.textContent = '⚠ 当前服务端未开放玩家端 act：犁地/播种/浇水/收获/买卖都不会被执行（act 只在 Agent 通道）。请让 Agent 代做，或让房主升级服务端。';
       bd.appendChild(w);
     }
@@ -5064,23 +5079,27 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     btn.id = 'af-farm-btn';
     btn.textContent = '🌾 农田';
     btn.title = '农田/偷菜/洒水器/回炉（农业与物资）';
-    btn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:99990;cursor:pointer;' +
-      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all 0.15s ease';
-    document.body.appendChild(btn);
+    btn.setAttribute('role', 'button');
+    btn.setAttribute('aria-label', '农田与物资');
+    btn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:var(--af-z-rail);cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+      'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
+    afExtraRoot().appendChild(btn);
 
     const panel = document.createElement('div');
     panel.id = 'af-farm-panel';
-    panel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:400px;max-width:94vw;display:none;flex-direction:column;' +
+    panel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:400px;max-width:94vw;display:none;flex-direction:column;' +
       'background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);' +
       'border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);' +
       'box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     panel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)">' +
       '<b style="color:var(--af-c-gold)">农田与物资</b>' +
-      '<span style="font-size:10px;color:var(--af-c-text-dim)">偷菜允许 · 替人种地不允许</span>' +
+      '<span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">偷菜允许 · 替人种地不允许</span>' +
       '<span id="af-farm-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
       '<div id="af-farm-bd" style="padding:12px;line-height:1.65;max-height:72vh;overflow-y:auto"></div>';
-    document.body.appendChild(panel);
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-label', '农田与物资');
+    afExtraRoot().appendChild(panel);
     window.__AF_FARM_REFRESH__ = () => { if (panel.style.display === 'flex') afFarmLoad(); };
     // 入口角标：可偷 N 株（不打开面板也能看见）。90s 轻轮询 + 回到前台补一次。
     function afFarmBadge() {
@@ -5133,16 +5152,16 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       if (document.getElementById('af-delegate-btn')) return; // 防重复注入
       const css = document.createElement('style');
       css.textContent = `
-        #af-delegate-btn, #af-claim-btn, #af-report-btn, #af-help-btn, #af-settings-btn { position: fixed; right: 10px; z-index: 99990; cursor: pointer;
-          background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius: 6px;
-          padding: 5px 10px; font: 13px var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); }
+        #af-delegate-btn, #af-claim-btn, #af-report-btn, #af-help-btn, #af-settings-btn { position: fixed; right: 10px; z-index:var(--af-z-rail); cursor: pointer;
+          background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3);
+          padding: 5px 10px; font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); box-shadow: 0 2px 6px var(--af-c-black-40); }
         #af-delegate-btn { top: 334px; }
         #af-claim-btn { top: 366px; }
         #af-report-btn { top: 398px; }
         #af-help-btn { top: 430px; }
         #af-settings-btn { top: 462px; }
         #af-delegate-btn:hover, #af-claim-btn:hover, #af-report-btn:hover, #af-help-btn:hover, #af-settings-btn:hover { background: var(--af-c-glass-solid); }
-        .af-pop { position: fixed; right: 10px; z-index: 100001; display: none; flex-direction: column; width: 252px; max-width: 92vw; max-height: 64vh;
+        .af-pop { position: fixed; right: 10px; z-index:var(--af-z-panel-hi); display: none; flex-direction: column; width: 252px; max-width: 92vw; max-height: 64vh;
           background: linear-gradient(180deg, var(--af-c-glass-solid), var(--af-c-glass-bg-deep));
           border: 1px solid var(--af-c-edge); border-top: 2px solid var(--af-c-amber);
           border-radius: var(--af-msg-radius); backdrop-filter: blur(8px); box-shadow: 0 12px 40px var(--af-c-black-70);
@@ -5190,18 +5209,18 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
 
       // --- U6 委托栏：/af/delegates 路由不存在，占位（接入时替换此段为拉取渲染） ---
       const delegatePanel = mkPanel('af-delegate-panel', '📥 委托栏',
-        '<div style="color:var(--af-c-text-dim);font-size:12px">委托栏功能随 Agent 夜间活动解锁</div>' +
-        '<div style="margin-top:8px;font-size:11px;color:var(--af-c-text-dim)">挂单 / 接取 / 结算目前走 Agent 通道，玩家端入口待开放。</div>', 334);
+        '<div style="color:var(--af-c-text-dim);font-size:var(--af-font-size-xs)">委托栏功能随 Agent 夜间活动解锁</div>' +
+        '<div style="margin-top:8px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">挂单 / 接取 / 结算目前走 Agent 通道，玩家端入口待开放。</div>', 334);
       mkBtn('af-delegate-btn', '📥 委托', () => togglePop(delegatePanel, 334));
 
       // --- U7 认领查看：/af/mapgrid 响应不含 claims，租约数据无 HTTP 面，占位 ---
       const claimPanel = mkPanel('af-claim-panel', '🚩 认领',
-        '<div style="color:var(--af-c-text-dim);font-size:12px">认领信息通过 Agent 查看</div>' +
-        '<div style="margin-top:8px;font-size:11px;color:var(--af-c-text-dim)">资源租约与占用互斥由服务端裁决，玩家面板待开放。</div>', 366);
+        '<div style="color:var(--af-c-text-dim);font-size:var(--af-font-size-xs)">认领信息通过 Agent 查看</div>' +
+        '<div style="margin-top:8px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">资源租约与占用互斥由服务端裁决，玩家面板待开放。</div>', 366);
       mkBtn('af-claim-btn', '🚩 认领', () => togglePop(claimPanel, 366));
 
       // --- U9 Agent 日报卡：/af/economy（经济概况）+ /af/metrics（活跃统计），字段以服务端实际返回为准 ---
-      const reportPanel = mkPanel('af-report-panel', '🕐 日报', '<div id="af-report-bd" style="font-size:12px">加载中…</div>', 398);
+      const reportPanel = mkPanel('af-report-panel', '🕐 日报', '<div id="af-report-bd" style="font-size:var(--af-font-size-xs)">加载中…</div>', 398);
       async function loadReportCard() {
         const bd = document.getElementById('af-report-bd');
         if (!bd) return;
@@ -5216,14 +5235,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           let html = '';
           if (ecoR && ecoR.ok) {
             html += '<div style="margin-bottom:8px"><b>经济概况</b></div>';
-            html += '<div style="font-size:11px;color:var(--af-c-text-dim)">流通：' + Number(ecoR.moneySupply || 0).toLocaleString() +
+            html += '<div style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">流通：' + Number(ecoR.moneySupply || 0).toLocaleString() +
               ' · 通胀指数：' + (ecoR.inflationIndex == null ? '—' : Number(ecoR.inflationIndex).toFixed(2)) + '</div>';
           }
           if (metR && metR.players) {
             html += '<div style="margin:10px 0 4px"><b>活跃统计</b></div>';
-            html += '<div style="font-size:11px;color:var(--af-c-text-dim)">在线（今日活跃）：' + Number(metR.players.activeToday || 0) +
+            html += '<div style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">在线（今日活跃）：' + Number(metR.players.activeToday || 0) +
               ' · 注册总数：' + Number(metR.players.total || 0) + '</div>';
-            html += '<div style="font-size:11px;color:var(--af-c-text-dim)">累计游玩：' + Number(Number(metR.players.totalPlayHours || 0).toFixed(1)) + ' 小时</div>';
+            html += '<div style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">累计游玩：' + Number(Number(metR.players.totalPlayHours || 0).toFixed(1)) + ' 小时</div>';
           }
           bd.innerHTML = html || '<div style="color:var(--af-c-text-dim)">暂无数据</div>';
         } catch (e) { bd.textContent = '加载失败'; }
@@ -5234,7 +5253,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       // 【af-account】帮助文案对齐实现：删掉不存在的「数字键 1-3 切存档位」，「双击任意键」改正为 1 秒内两次按键，
       //                     图标错配（人设卡/人物志）与重复条目（人物志列两次）一并纠正；入口按真实 rail 顺序重列。
       const HELP_HTML = `
-<div style="font-size:12px;line-height:1.8">
+<div style="font-size:var(--af-font-size-xs);line-height:1.8">
   <b>快捷操作</b><br>
   Enter → 打开聊天 / 发送（Esc 关闭）<br>
   WASD 或方向键 → 移动角色<br>
@@ -5272,13 +5291,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       // --- 五件套 · 设置面板：名牌显隐落盘 af.showNameplates；音量双写 af.musicVol/af.sfxVol（规格键）
       //     并经 AFAUD.setVolume 实时生效（模块自有键 af.audio.bgmVol/sfxVol）；图层开关复用小地图现有按钮 ---
       const settingsBody =
-        '<div style="margin-bottom:10px"><label style="display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer">' +
+        '<div style="margin-bottom:10px"><label style="display:flex;align-items:center;gap:8px;font-size:var(--af-font-size-xs);cursor:pointer">' +
         '<input type="checkbox" id="af-set-np"> 名牌显隐</label></div>' +
-        '<div style="margin-bottom:10px"><div style="font-size:12px;margin-bottom:4px">音乐（BGM）<span id="af-set-mval" style="float:right;color:var(--af-c-text-dim)"></span></div>' +
+        '<div style="margin-bottom:10px"><div style="font-size:var(--af-font-size-xs);margin-bottom:4px">音乐（BGM）<span id="af-set-mval" style="float:right;color:var(--af-c-text-dim)"></span></div>' +
         '<input type="range" id="af-set-mvol" min="0" max="1" step="0.05" style="width:100%"></div>' +
-        '<div style="margin-bottom:10px"><div style="font-size:12px;margin-bottom:4px">音效（SFX）<span id="af-set-sval" style="float:right;color:var(--af-c-text-dim)"></span></div>' +
+        '<div style="margin-bottom:10px"><div style="font-size:var(--af-font-size-xs);margin-bottom:4px">音效（SFX）<span id="af-set-sval" style="float:right;color:var(--af-c-text-dim)"></span></div>' +
         '<input type="range" id="af-set-svol" min="0" max="1" step="0.05" style="width:100%"></div>' +
-        '<div style="border-top:1px dashed var(--af-c-edge);padding-top:8px;font-size:11px;color:var(--af-c-text-dim)">' +
+        '<div style="border-top:1px dashed var(--af-c-edge);padding-top:8px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">' +
         '小地图图层开关见右上角「路网」「地标」按钮（状态持久化）。</div>';
       const settingsPanel = mkPanel('af-settings-panel', '⚙ 设置', settingsBody, 462);
       mkBtn('af-settings-btn', '⚙ 设置', () => togglePop(settingsPanel, 462));
@@ -5321,13 +5340,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const poiBtn = document.createElement('div');
       poiBtn.id = 'af-poi-btn'; poiBtn.textContent = '📖 图鉴';
       poiBtn.title = '查看全村 POI 文本地图（自动生成）';
-      poiBtn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:99990;cursor:pointer;' +
-        'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-        'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
+      poiBtn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:var(--af-z-rail);cursor:pointer;' +
+        'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+        'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
       document.body.appendChild(poiBtn);
       const poiPanel = document.createElement('div');
       poiPanel.id = 'af-poi-panel';
-      poiPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      poiPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
       poiPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">POI 图鉴 · 全村文本地图</b><span id="af-poi-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-poi-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
       document.body.appendChild(poiPanel);
       async function loadPoiGuide() {
@@ -5339,17 +5358,17 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           const j = await r.json();
           if (!j.ok || !j.mapdoc) { bd.innerHTML = '<p style="color:var(--af-c-text-dim)">暂无POI数据</p>'; return; }
           const st = j.stats || {};
-          let html = '<div style="display:flex;gap:10px;margin-bottom:8px;font-size:11px;color:var(--af-c-text-dim)">' +
+          let html = '<div style="display:flex;gap:10px;margin-bottom:8px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">' +
             '<span>阻挡簇 ' + (st.blocked != null ? st.blocked : '-') + '</span>' +
             '<span>水域簇 ' + (st.water != null ? st.water : '-') + '</span>' +
             '<span>主干路 ' + (st.roads != null ? st.roads : '-') + '</span></div>';
           for (const raw of String(j.mapdoc).split('\n')) {
             const t = raw.trim();
             if (!t) continue;
-            if (t.startsWith('## ')) html += '<div style="margin:10px 0 4px;color:var(--af-c-gold);font-size:12px">' + mapEsc(t.slice(3)) + '</div>';
+            if (t.startsWith('## ')) html += '<div style="margin:10px 0 4px;color:var(--af-c-gold);font-size:var(--af-font-size-xs)">' + mapEsc(t.slice(3)) + '</div>';
             else if (t.startsWith('# ')) html += '<div style="margin:10px 0 4px;color:var(--af-c-text);font-weight:600">' + mapEsc(t.slice(2)) + '</div>';
-            else if (t.startsWith('- ')) html += '<div style="margin:2px 0;font-size:11px;color:var(--af-c-light-soft)">' + mapEsc(t) + '</div>';
-            else html += '<div style="margin:2px 0;font-size:11px;color:var(--af-c-text-dim)">' + mapEsc(t) + '</div>';
+            else if (t.startsWith('- ')) html += '<div style="margin:2px 0;font-size:var(--af-font-size-tiny);color:var(--af-c-light-soft)">' + mapEsc(t) + '</div>';
+            else html += '<div style="margin:2px 0;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">' + mapEsc(t) + '</div>';
           }
           bd.innerHTML = html;
         } catch (e) { bd.textContent = '加载失败'; }
@@ -5361,13 +5380,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const bigmapBtn = document.createElement('div');
       bigmapBtn.id = 'af-bigmap-btn'; bigmapBtn.textContent = '🗺 大地图';
       bigmapBtn.title = '查看当前位置、附近地标与周边格子';
-      bigmapBtn.style.cssText = 'position:fixed;right:10px;top:526px;z-index:99990;cursor:pointer;' +
-        'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-        'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
+      bigmapBtn.style.cssText = 'position:fixed;right:10px;top:526px;z-index:var(--af-z-rail);cursor:pointer;' +
+        'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+        'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
       document.body.appendChild(bigmapBtn);
       const bigmapPanel = document.createElement('div');
       bigmapPanel.id = 'af-bigmap-panel';
-      bigmapPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      bigmapPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
       bigmapPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">大地图 · 当前位置</b><span id="af-bigmap-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-bigmap-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
       document.body.appendChild(bigmapPanel);
       async function loadBigMap() {
@@ -5386,14 +5405,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           const gx = Math.max(0, Math.min(W - 1, Math.round(pos.x / 100)));
           const gy = Math.max(0, Math.min(H - 1, Math.round((H * 100 - pos.y) / 100)));
           let html = '<div style="margin-bottom:6px"><b>当前场景</b>：' + (BIGMAP_SCENE_CN[pos.scene] != null ? BIGMAP_SCENE_CN[pos.scene] : '场景 ' + pos.scene) + '</div>';
-          html += '<div style="font-size:11px;color:var(--af-c-text-dim)">位置：像素 (' + pos.x + ', ' + pos.y + ') · 格 (' + gx + ', ' + gy + ')</div>';
+          html += '<div style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">位置：像素 (' + pos.x + ', ' + pos.y + ') · 格 (' + gx + ', ' + gy + ')</div>';
           const near = g.landmarks.filter(l => l && Number.isFinite(l.x) && Number.isFinite(l.y))
             .map(l => ({ n: l.name || l.id, d: Math.hypot(gx - l.x, gy - l.y) }))
             .sort((a, b) => a.d - b.d).slice(0, 6);
           if (near.length) {
-            html += '<div style="margin:10px 0 4px;font-size:11px;color:var(--af-c-text-dim)">附近地标（按距离）</div>';
+            html += '<div style="margin:10px 0 4px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">附近地标（按距离）</div>';
             html += near.map(l =>
-              '<div style="font-size:11px;margin-bottom:2px">' + mapEsc(l.n) + ' <span style="color:var(--af-c-text-dim)">· ' + Math.round(l.d) + ' 格</span></div>').join('');
+              '<div style="font-size:var(--af-font-size-tiny);margin-bottom:2px">' + mapEsc(l.n) + ' <span style="color:var(--af-c-text-dim)">· ' + Math.round(l.d) + ' 格</span></div>').join('');
           }
           // 9×9 周边方格：水=天蓝 / 阻挡=深木 / 越界留空 / 你=金描边中心格
           let cells = '';
@@ -5407,13 +5426,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
                 else if (g.blocked && g.blocked[i]) bg = 'var(--af-c-wood-dark)';
               } else bg = 'transparent';
               const ring = (dx === 0 && dy === 0) ? ';box-shadow:inset 0 0 0 2px var(--af-c-gold)' : '';
-              cells += '<div style="width:14px;height:14px;margin:1px;border-radius:2px;background:' + bg + ring + '"></div>';
+              cells += '<div style="width:14px;height:14px;margin:1px;border-radius:var(--af-r-1);background:' + bg + ring + '"></div>';
             }
           }
           html += '<div style="display:flex;flex-wrap:wrap;width:146px;margin-top:10px">' + cells + '</div>';
-          html += '<div style="display:flex;gap:10px;margin-top:6px;font-size:10px;color:var(--af-c-text-dim)">' +
+          html += '<div style="display:flex;gap:10px;margin-top:6px;font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">' +
             '<span>天蓝 = 水</span><span style="color:var(--af-c-wood-dark)">深木 = 阻挡</span><span style="color:var(--af-c-gold)">金框 = 你</span></div>';
-          if (pos.scene !== 2) html += '<div style="margin-top:8px;font-size:11px;color:var(--af-c-text-dim)">地标与方格均按村景坐标系显示</div>';
+          if (pos.scene !== 2) html += '<div style="margin-top:8px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">地标与方格均按村景坐标系显示</div>';
           bd.innerHTML = html;
         } catch (e) { bd.textContent = '加载失败'; }
       }
@@ -5424,13 +5443,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const relayBtn = document.createElement('div');
       relayBtn.id = 'af-relay-btn'; relayBtn.textContent = '🐎 快传';
       relayBtn.title = '选择村落地标，快速前往';
-      relayBtn.style.cssText = 'position:fixed;right:10px;top:558px;z-index:99990;cursor:pointer;' +
-        'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
-        'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
+      relayBtn.style.cssText = 'position:fixed;right:10px;top:558px;z-index:var(--af-z-rail);cursor:pointer;' +
+        'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
+        'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
       document.body.appendChild(relayBtn);
       const relayPanel = document.createElement('div');
       relayPanel.id = 'af-relay-panel';
-      relayPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      relayPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
       relayPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">驿站快传</b><span id="af-relay-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-relay-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
       document.body.appendChild(relayPanel);
       async function loadRelay() {
@@ -5443,10 +5462,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           const landmarks = ((j && Array.isArray(j.landmarks)) ? j.landmarks : [])
             .filter(l => l && l.name && Number.isFinite(l.x) && Number.isFinite(l.y)).slice(0, 10);
           if (!landmarks.length) { bd.innerHTML = '<p style="color:var(--af-c-text-dim)">无可传送目的地</p>'; return; }
-          let html = '<div style="font-size:11px;color:var(--af-c-text-dim);margin-bottom:6px">选择目的地（村落地标，服务端寻路直达）</div>';
+          let html = '<div style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);margin-bottom:6px">选择目的地（村落地标，服务端寻路直达）</div>';
           html += landmarks.map((l, i) =>
-            '<div data-relay="' + i + '" style="cursor:pointer;padding:6px 8px;margin-bottom:3px;border-radius:4px;font-size:12px;border:1px solid var(--af-c-edge)">📍 ' + mapEsc(l.name) +
-            ' <span style="font-size:10px;color:var(--af-c-text-dim)">格 ' + l.x + ',' + l.y + '</span></div>').join('');
+            '<div data-relay="' + i + '" style="cursor:pointer;padding:6px 8px;margin-bottom:3px;border-radius:var(--af-r-2);font-size:var(--af-font-size-xs);border:1px solid var(--af-c-edge)">📍 ' + mapEsc(l.name) +
+            ' <span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">格 ' + l.x + ',' + l.y + '</span></div>').join('');
           bd.innerHTML = html;
           bd.querySelectorAll('[data-relay]').forEach(el => {
             el.addEventListener('mouseover', () => { el.style.background = 'var(--af-c-glass-panel)'; });
@@ -5502,12 +5521,12 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         #af-acct-stack { position: fixed; left: 80px; top: 46px; z-index: var(--af-z-rail,99990);
           display: flex; gap: 6px; }
         #af-acct-stack .af-acct-btn { position: relative; cursor: pointer; background: var(--af-c-glass-panel); color: var(--af-c-gold);
-          border: 1px solid var(--af-c-moss); border-radius: 6px; padding: 5px 10px; font: 13px var(--af-font-px);
+          border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3); padding: 5px 10px; font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);
           box-shadow: 0 2px 6px var(--af-c-black-40); white-space: nowrap; }
         #af-acct-stack .af-acct-btn:hover { background: var(--af-c-glass-solid); }
         #af-acct-stack .af-acct-badge { position: absolute; top: -6px; right: -6px; min-width: 15px; height: 15px;
-          padding: 0 4px; border-radius: 8px; background: var(--af-c-danger); color: var(--af-c-light);
-          font: 10px/15px var(--af-font-px); text-align: center; display: none; }
+          padding: 0 4px; border-radius:var(--af-r-4); background: var(--af-c-danger); color: var(--af-c-light);
+          font:var(--af-font-size-micro)/var(--af-lh-base) var(--af-font-px); text-align: center; display: none; }
         #af-acct-stack .af-acct-badge.on { display: block; }
         .af-acct-panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: var(--af-z-panel-hi,100001);
           display: none; flex-direction: column; width: 380px; max-width: 94vw; max-height: 76vh;
@@ -5521,38 +5540,38 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         .af-acct-panel .hd .x { margin-left: auto; cursor: pointer; color: var(--af-c-text-dim); padding: 0 4px; }
         .af-acct-panel .hd .x:hover { color: var(--af-c-danger); }
         .af-acct-panel .bd { padding: 10px 14px; line-height: 1.65; overflow-y: auto; scrollbar-width: thin; }
-        .af-acct-panel .note { color: var(--af-c-text-dim); font-size: 11px; }
-        .af-acct-slot { border: 1px solid var(--af-c-edge); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px;
+        .af-acct-panel .note { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); }
+        .af-acct-slot { border: 1px solid var(--af-c-edge); border-radius:var(--af-r-4); padding: 8px 10px; margin-bottom: 8px;
           background: var(--af-c-white-04); }
         .af-acct-slot.cur { border-color: var(--af-c-gold); }
         .af-acct-slot .nm { color: var(--af-c-paper); font-weight: 600; }
-        .af-acct-slot .cur-tag { color: var(--af-c-gold); font-size: 11px; margin-left: 6px; }
+        .af-acct-slot .cur-tag { color: var(--af-c-gold); font-size:var(--af-font-size-tiny); margin-left: 6px; }
         .af-acct-slot .row { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
         .af-acct-btn2 { cursor: pointer; border: 1px solid var(--af-c-moss); background: var(--af-c-glass-panel); color: var(--af-c-gold);
-          border-radius: 5px; padding: 3px 9px; font: 12px var(--af-font-px); user-select: none; }
+          border-radius:var(--af-r-2); padding: 3px 9px; font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); user-select: none; }
         .af-acct-btn2:hover { background: var(--af-c-glass-solid); }
         .af-acct-btn2.dis { opacity: .45; cursor: default; }
         .af-acct-input { flex: 1; min-width: 0; background: var(--af-c-bg); color: var(--af-c-light-soft);
-          border: 1px solid var(--af-c-edge); border-radius: 5px; padding: 3px 7px; font: 12px var(--af-font-px); outline: none; }
+          border: 1px solid var(--af-c-edge); border-radius:var(--af-r-2); padding: 3px 7px; font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); outline: none; }
         .af-acct-letter { border-bottom: 1px dashed var(--af-c-edge); padding: 7px 0; }
         .af-acct-letter .lh { display: flex; gap: 8px; align-items: baseline; }
         .af-acct-letter .from { color: var(--af-c-gold); }
-        .af-acct-letter .at { color: var(--af-c-text-dim); font-size: 11px; margin-left: auto; }
+        .af-acct-letter .at { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); margin-left: auto; }
         .af-acct-letter .tx { white-space: pre-wrap; word-break: break-word; margin-top: 3px; }
-        .af-acct-letter.unread .from::before { content: '●'; color: var(--af-c-danger); font-size: 9px;
+        .af-acct-letter.unread .from::before { content: '●'; color: var(--af-c-danger); font-size:var(--af-font-size-micro);
           margin-right: 4px; vertical-align: middle; }
         .af-acct-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 4px; }
         .af-acct-row .rk { color: var(--af-c-text-dim); width: 22px; flex: none; text-align: right; }
         .af-acct-row .sc { margin-left: auto; color: var(--af-c-gold); }
-        .af-acct-row.me { background: var(--af-c-glow-gold-strong); border-radius: 4px; }
-        .af-acct-sec { color: var(--af-c-text-dim); font-size: 11px; letter-spacing: 1px;
+        .af-acct-row.me { background: var(--af-c-glow-gold-strong); border-radius:var(--af-r-2); }
+        .af-acct-sec { color: var(--af-c-text-dim); font-size:var(--af-font-size-tiny); letter-spacing: 1px;
           margin: 10px 0 4px; border-bottom: 1px dashed var(--af-c-edge); }
       `;
       document.head.appendChild(css);
 
       const stack = document.createElement('div');
       stack.id = 'af-acct-stack';
-      document.body.appendChild(stack);
+      afExtraRoot().appendChild(stack);
 
       const panels = [];
       function hideAll() { for (const p of panels) p.style.display = 'none'; }
@@ -5561,7 +5580,9 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         p.id = id; p.className = 'af-acct-panel';
         p.innerHTML = '<div class="hd"><b>' + title + '</b><span class="x">✕</span></div><div class="bd">加载中…</div>';
         aOn(p.querySelector('.x'), () => { p.style.display = 'none'; }, { cls: false });
-        document.body.appendChild(p);
+        p.setAttribute('role', 'dialog');
+        p.setAttribute('aria-label', title);
+        stack.appendChild(p);
         panels.push(p);
         return p;
       }
@@ -5569,6 +5590,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         const b = document.createElement('div');
         b.id = id; b.className = 'af-acct-btn'; b.textContent = label;
         if (title) b.title = title;
+        b.setAttribute('role', 'button');
+        b.setAttribute('aria-label', String(title || label));
         if (badge) {
           const bd = document.createElement('span');
           bd.id = id + '-badge'; bd.className = 'af-acct-badge';
@@ -5812,7 +5835,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           if (!t) {
             html += '<div class="note" style="margin-bottom:8px">今天没有节日。</div>';
           } else {
-            html += '<div style="font-size:14px;color:var(--af-c-gold);font-weight:600">' + escHtml(t.name || '节日') + '</div>';
+            html += '<div style="font-size:var(--af-font-size-sm);color:var(--af-c-gold);font-weight:600">' + escHtml(t.name || '节日') + '</div>';
             html += '<div class="note">第 ' + Number(t.day || 0) + ' 日 · 剩余 ' + fmtLeft(t.endsAt) + '</div>';
             if (t.rule) html += '<div style="margin:6px 0">规则：' + escHtml(t.rule) + '</div>';
             html += '<div style="margin:6px 0">我的排名：' +
@@ -5878,7 +5901,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         const box = document.createElement('div');
         box.style.cssText = 'border-top:1px dashed var(--af-c-edge); margin-top:10px; padding-top:8px;';
         const who = document.createElement('div');
-        who.style.cssText = 'font-size:12px; margin-bottom:6px; color:var(--af-c-text-dim);';
+        who.style.cssText = 'font-size:var(--af-font-size-xs); margin-bottom:6px; color:var(--af-c-text-dim);';
         who.innerHTML = '账号：<b style="color:var(--af-c-paper)">' + escHtml(nick || uid || '未登录') + '</b>';
         const row = document.createElement('div');
         row.style.cssText = 'display:flex; gap:6px; flex-wrap:wrap;';
@@ -5908,9 +5931,9 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       if (document.getElementById('af-wxdm-btn')) return; // 防重复注入
       const css = document.createElement('style');
       css.textContent = `
-        #af-wxdm-btn { position: fixed; right: 10px; top: 590px; z-index: 99990; cursor: pointer;
+        #af-wxdm-btn { position: fixed; right: 10px; top: 590px; z-index:var(--af-z-rail); cursor: pointer;
           background: var(--af-c-glass-panel); color: var(--af-c-gold);
-          border: 1px solid var(--af-c-moss); border-radius: 6px;
+          border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3);
           padding: 5px 10px; font: 13px "Microsoft YaHei", sans-serif; box-shadow: 0 2px 6px var(--af-c-black-40); }
         #af-wxdm-btn:hover { background: var(--af-c-glass-solid); }
         #af-wxdm-panel { position: fixed; right: 10px; top: auto; bottom: 10px; z-index: var(--af-z-panel-hi,100001);
@@ -5933,7 +5956,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         .wxd-contact:hover { background: var(--af-c-glow-gold-strong); }
         .wxd-contact .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
         .wxd-badge { flex: none; font-size: var(--af-font-size-xs); color: var(--af-c-bg);
-          background: var(--af-c-gold); border-radius: 3px; padding: 1px 5px; }
+          background: var(--af-c-gold); border-radius:var(--af-r-2); padding: 1px 5px; }
         .wxd-st { flex: none; font-size: var(--af-font-size-xs); color: var(--af-c-success); }
         .wxd-empty { color: var(--af-c-text-dim); text-align: center; padding: var(--af-s-4) 0; font-size: var(--af-font-size-xs); }
         .wxd-msgs { flex: 1; overflow-y: auto; overscroll-behavior: contain;
@@ -5954,7 +5977,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         .wxd-typing { align-self: flex-start; display: inline-flex; gap: 4px; padding: 10px 12px;
           border-radius: var(--af-msg-radius); background: var(--af-msg-other-bg);
           border: 1px solid var(--af-msg-other-edge); }
-        .wxd-typing i { width: 6px; height: 6px; border-radius: 50%;
+        .wxd-typing i { width: 6px; height: 6px; border-radius:var(--af-r-pill);
           background: var(--af-c-text-dim); animation: wxd-dot 1s var(--af-m-in) infinite; }
         .wxd-typing i:nth-child(2) { animation-delay: .15s; }
         .wxd-typing i:nth-child(3) { animation-delay: .3s; }

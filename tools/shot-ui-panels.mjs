@@ -34,6 +34,7 @@ const W = Number(argOf('w', 1280));
 const H = Number(argOf('h', 800));
 const SERVE = String(argOf('serve', 'auto')); // auto | always | never
 const KEEP_SERVER = argv.includes('--keep-server');
+const PREFIX = String(argOf('prefix', 'before')); // 产物前缀：before=修复前基线，after=复验
 const OUT = path.resolve(ROOT, String(argOf('out', 'docs/ui-shots')));
 const CHROME = process.env.AF_CHROME || '/usr/bin/chromium';
 const DATA_DIR = '/tmp/af-ui-shots-data';
@@ -263,7 +264,7 @@ try {
     user: !!document.querySelector('#af-user'),
     canvas: !!document.querySelector('canvas'),
   })).catch(() => ({}));
-  const entryPath = path.join(OUT, 'before-entry.png');
+  const entryPath = path.join(OUT, `${PREFIX}-entry.png`);
   await page.screenshot({ path: entryPath });
   report.shots.push({ key: 'entry', title: '首屏 / 登录页', file: path.relative(ROOT, entryPath), state: entry });
   log(`[shot] before-entry.png  ${JSON.stringify(entry)}`);
@@ -296,8 +297,8 @@ try {
   if (!loggedIn) {
     report.blockers.push('登录/进游戏失败：只截到首屏与登录页（叠加层断言无法在真机复核，静态断言见 tools/ui-verify.mjs）');
     await sleep(500);
-    await page.screenshot({ path: path.join(OUT, 'before-login-blocked.png') });
-    report.shots.push({ key: 'login-blocked', title: '登录被阻塞时的现场', file: path.relative(ROOT, path.join(OUT, 'before-login-blocked.png')) });
+    await page.screenshot({ path: path.join(OUT, `${PREFIX}-login-blocked.png`) });
+    report.shots.push({ key: 'login-blocked', title: '登录被阻塞时的现场', file: path.relative(ROOT, path.join(OUT, `${PREFIX}-login-blocked.png`)) });
   }
 
   // 3) 进游戏后：先等 HUD 稳定，再逐个面板串行截图
@@ -325,8 +326,8 @@ try {
       await page.mouse.click(cpos.x, cpos.y);        // 开始游戏
       path_.push(`开始游戏@${cpos.x},${cpos.y}`);
       await sleep(2500);
-      await page.screenshot({ path: path.join(OUT, 'before-slotpicker.png') });
-      report.shots.push({ key: 'slotpicker', title: '原版存档槽选择器（点开始游戏后）', file: path.relative(ROOT, path.join(OUT, 'before-slotpicker.png')) });
+      await page.screenshot({ path: path.join(OUT, `${PREFIX}-slotpicker.png`) });
+      report.shots.push({ key: 'slotpicker', title: '原版存档槽选择器（点开始游戏后）', file: path.relative(ROOT, path.join(OUT, `${PREFIX}-slotpicker.png`)) });
       await page.mouse.click(Math.round(cpos.x * 0.94), Math.round(cpos.y * 0.6)); // 存档槽那一行
       path_.push(`存档槽@${Math.round(cpos.x * 0.94)},${Math.round(cpos.y * 0.6)}`);
       await sleep(15000);
@@ -337,13 +338,13 @@ try {
     report.world = { clockBefore, clockAfter, clickPath: path_, judgedBy: 'before-world.png 肉眼判定（村庄=角色+背包栏+体力条可见）' };
     log(`[world] 点击序列 ${path_.join(' → ')}（等待 15s+3s）｜HUD 时钟 "${clockBefore}" → "${clockAfter}"`);
     if (!path_.length) report.blockers.push('canvas 上没找到可点的「开始游戏」入口（进不了村庄）');
-    await page.screenshot({ path: path.join(OUT, 'before-world.png') });
-    report.shots.push({ key: 'world', title: report.enteredWorld ? '村庄场景（已进游戏）' : '标题页/存档槽（未确认进村庄）', file: path.relative(ROOT, path.join(OUT, 'before-world.png')) });
+    await page.screenshot({ path: path.join(OUT, `${PREFIX}-world.png`) });
+    report.shots.push({ key: 'world', title: report.enteredWorld ? '村庄场景（已进游戏）' : '标题页/存档槽（未确认进村庄）', file: path.relative(ROOT, path.join(OUT, `${PREFIX}-world.png`)) });
 
     await dismissOverlays(page);   // 引导/教程条先清掉，否则截到的都是它们
     await sleep(600);
-    await page.screenshot({ path: path.join(OUT, 'before-hud.png') });
-    report.shots.push({ key: 'hud', title: '进游戏后的主界面（HUD + 按钮栈）', file: path.relative(ROOT, path.join(OUT, 'before-hud.png')) });
+    await page.screenshot({ path: path.join(OUT, `${PREFIX}-hud.png`) });
+    report.shots.push({ key: 'hud', title: '进游戏后的主界面（HUD + 按钮栈）', file: path.relative(ROOT, path.join(OUT, `${PREFIX}-hud.png`)) });
     log('[shot] before-hud.png');
 
     for (const p of PANELS) {
@@ -355,14 +356,14 @@ try {
         // 聊天是常驻条，不靠按钮开；直接看它自己的可见性
         st = await panelShown(page, p.panel);
       }
-      const file = path.join(OUT, `before-${p.key}.png`);
+      const file = path.join(OUT, `${PREFIX}-${p.key}.png`);
       await page.screenshot({ path: file });
       report.shots.push({
         key: p.key, title: p.title, file: path.relative(ROOT, file),
         trigger: p.btn, panel: p.panel, clicked, visible: !!st.visible,
         rect: st.found ? { w: st.w, h: st.h, display: st.display } : null,
       });
-      log(`[shot] before-${p.key}.png  clicked=${clicked} visible=${!!st.visible}${st.found ? ` ${st.w}x${st.h} ${st.display}` : ' (panel missing)'}`);
+      log(`[shot] ${PREFIX}-${p.key}.png  clicked=${clicked} visible=${!!st.visible}${st.found ? ` ${st.w}x${st.h} ${st.display}` : ' (panel missing)'}`);
       if (clicked === 'missing') report.blockers.push(`入口按钮 #${p.btn} 不存在（${p.title}）`);
       else if (!st.visible) report.blockers.push(`点了 #${p.btn} 但 #${p.panel} 不可见（${p.title}）`);
       // 关掉，避免面板互相叠着影响下一张
@@ -381,8 +382,8 @@ try {
       return { x: Math.round(r.x), y: Math.round(r.y), w: Math.round(r.width), h: Math.round(r.height), bottom: Math.round(r.bottom), display: getComputedStyle(el).display, inViewport: r.top >= -1 && r.bottom <= innerHeight + 1 };
     }).catch(() => null);
     report.wxdm = wx;
-    await page.screenshot({ path: path.join(OUT, 'before-wxdm.png') });
-    report.shots.push({ key: 'wxdm', title: '私聊浮层（微信式）', file: path.relative(ROOT, path.join(OUT, 'before-wxdm.png')), rect: wx });
+    await page.screenshot({ path: path.join(OUT, `${PREFIX}-wxdm.png`) });
+    report.shots.push({ key: 'wxdm', title: '私聊浮层（微信式）', file: path.relative(ROOT, path.join(OUT, `${PREFIX}-wxdm.png`)), rect: wx });
     log(`[shot] before-wxdm.png  ${JSON.stringify(wx)}`);
   }
 
@@ -396,7 +397,7 @@ try {
 }
 
 // ---------- 清单 + 报告 ----------
-const manifestPath = path.join(OUT, 'before-report.json');
+const manifestPath = path.join(OUT, `${PREFIX}-report.json`);
 writeFileSync(manifestPath, JSON.stringify(report, null, 2), 'utf8');
 
 log('\n== 截图清单 ==');

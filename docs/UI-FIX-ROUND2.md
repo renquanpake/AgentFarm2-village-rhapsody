@@ -200,3 +200,60 @@
 ## 7. 当前基线（2026-12-16 23:0x，本轮验证方实测）
 
 _下表由 `node tools/ui-verify.mjs` 直接产出，见执行报告；合并后请贴新的表覆盖，不要手改。_
+
+## 8. 合并后实测（2026-12-17 00:1x，本轮收工证据）
+
+**`node tools/ui-verify.mjs` → 17/18 PASS，唯一 FAIL 是 D5（常驻 DOM 预算），属已登记存量欠账。**
+
+| # | 分区 | 断言 | 结果 | 关键证据 |
+|---|---|---|---|---|
+| T1 | 交易 | 挂单入参兜底 | PASS | `side=SELL/qty=0/-5/1.5/price=0/未知物品` 全部拒单（旧代码会真实成交） |
+| A1 | 账号 | 存档位选择 / 重命名 | PASS | 3 档列表 + 房主改名 + `POST /af/switch-slot` 二次确认 |
+| A2 | 账号 | 聊天不双发 | PASS | `onChat()` 按 `_selfEcho` 队列消掉自身回显 |
+| A3 | 账号 | 取消托管不吞输入框按键 | PASS | 监听加了 `INPUT/TEXTAREA/contentEditable` 豁免 + 组合键豁免（**本轮补的，之前只豁免了 WASD 拦截那一处**） |
+| A4 | 账号 | 私聊浮层挂在活 socket | PASS | `afOnSocketOpen(wxdmWrap)` + `ws.onopen` 里 `afRunSocketOpenHooks(ws)`，重连自动重挂 |
+| F1 | 农业 | 偷菜可见 | PASS | `/af/farm.summary.stealable` + 入口角标 |
+| F2 | 农业 | 不能给别人种地可见 | PASS | 服务端 `act_result` 回执给本人 + 客户端 toast |
+| F3 | 农业 | 洒水器可买到 | PASS | 农田面板内购买入口（77/78/79） |
+| F4 | 农业 | 放置有播报 + 覆盖范围可见 | PASS | **本轮补的**：`act place` 加 `publish(...)`；面板渲染 `sprinklers[].x/y/覆盖` |
+| F5 | 农业 | 回炉入口 | PASS | 农田面板 recycle 入口 + 回收价展示 |
+| S1 | 社交 | 节日计分/排名/结算 | PASS | `/af/festival` + 赛事面板 |
+| S2 | 社交 | 公告按钮不被压住 | PASS | `elementFromPoint` 三档视口命中 |
+| D1 | 设计 | 未定义 token 归零 | PASS | 111 个 `var(--af-*)` 全有定义 |
+| D2 | 设计 | aria/role/tabindex + 焦点管理 | PASS | `AFUI.on` 统一注入 + 面板注册表 |
+| D3 | 设计 | 托管态不吞输入 | PASS | WASD 拦截豁免 |
+| D4 | 设计 | 私聊浮层不出屏 | PASS | 800×600 / 手机竖屏均在视口内 |
+| D5 | 设计 | **常驻 DOM ≤10** | **FAIL** | 真实计数 50（`body` 直接子元素）/ 22（fixed 面板）→ 需专项回收：面板懒创建 + rail 容器化 |
+| D6 | 设计 | z-index 分层 | PASS | hud 99900 < rail 99990 ≤ panel 100000 < modal 100200 < toast 100300 |
+
+### 门禁状态（本地全绿，除 D5 这类「存量欠账」由工具显式报账）
+
+```
+cd server && npx tsc --noEmit                 → 0
+cd server && npx vitest run                   → 782 passed (65 files)
+node tools/security-check.mjs --all           → PASS
+node tools/hash-manifest.mjs --check          → 5138 文件通过
+node tools/check-roads.mjs                    → 悬空0/相交0/双源0
+node tools/nav-audit.mjs --check              → 违规 0
+node tools/nav-replay.mjs --smoke             → 48 pass / 0 fail
+node tools/eval-roleplay.mjs                  → 自主 0.9 / 熵 0.742 PASS
+node tools/ui-lint.mjs                        → 通过（存量违规 261 → 42，常驻根节点 53 → 52，aria 29/97）
+node tools/ui-smoke.mjs                       → 26 pass / 0 fail · 真机预算门 PASS（50 ≤ 基线 51）
+node tools/surface-audit.mjs                  → PASS
+node tools/save-key-audit.mjs                 → PASS
+node tools/auth-matrix.mjs --check            → 64 路由 / 未授权 0
+门3（起服 ws-test.mjs）                        → 13/13 通过
+门9（replay-consistency --fail-on-mismatch）   → CONSISTENT
+```
+
+### 截图
+
+`docs/ui-shots/after-*.png`（10 张：entry/hud/chat/agent/market/craft/notice/diary/task/card/wxdm）。
+页面报错三条（401、404、`_compressed`）与 `before-*` **完全一致** → 环境/Cocos 既有噪声，非本轮回归。
+
+### 剩余欠账（不在本轮范围，已量化）
+
+1. **D5 常驻 DOM**：50 个 body 根节点，回收需「面板懒创建 + 关闭即销毁 + rail 单容器」，属结构性重构。
+2. **ui-lint 存量 42 处**：字号 16 / 圆角 2 / z-index 6 / 动效 7 / 字体族 11（合计 42） —— 全部在基线内，新增即红。
+3. 洒水器「两套存储」（服务端 `world.sprinklerData` vs 原版 `Sprinklers` 建筑桶）未统一：Agent 装的洒水器现在**有播报、能在面板看到、自动浇水生效**，但画面里仍不出现原版贴图。
+4. `/af/letter` 无已读字段，已读状态存本地。

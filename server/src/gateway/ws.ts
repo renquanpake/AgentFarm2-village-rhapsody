@@ -1668,6 +1668,8 @@ responseType = 'move_started';
             const rangeLabel: Record<number, string> = { 1: '3×3', 2: '5×5', 3: '7×7' };
             const rangeTxt = rangeLabel[level ?? 1];
             taskCount(state, app.tables, uid, 'place');   // 任务链「安装洒水器/庭院布置」
+            // 玩家端可见性：此前 act place 只写世界桶、不广播，Agent 装的洒水器在画面里「凭空消失」
+            publish(`正在安装${it.name}（覆盖 ${rangeTxt}）`);
             result = { ok: true, placed: { name: it.name, gx, gy, level, range: rangeTxt }, msg: `已安装${it.name}（覆盖 ${rangeTxt} 范围，每天自动浇水2次）` };
           } else if (action === 'adopt') {
             // B9 领养动物（受畜棚容量限制）
