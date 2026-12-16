@@ -43,6 +43,197 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
   const WS_URL = window.__AF_WS__ || (SERVER.replace(/^http/, 'ws') + '/ws');
   const CLIENT_SUFFIX = '100001'; // 原版浏览器 fallback 使用的 key 后缀（uid 10000 + "1"）
 
+  /* af-trade: 端点基址统一 ----------------------------------------------------
+   * 部署形态（见上两行注释）：静态资源可来自本地启动器/房主/CDN，API+WS 只认房间服务器。
+   * 覆盖层此前散落相对路径（fetch('/af/market/…')），一旦静态资源不在 af_server 上就必然
+   * 404/401 —— 且失败分支只写「加载失败」，玩家无从判断。此处收敛唯一基址 API_BASE：
+   * SERVER 会在「加入房间/手动连接」时被改写，故用 getter 跟随，不缓存快照。 */
+  const API_BASE = { get url() { return SERVER; } };
+  function afApiBase() { return API_BASE.url; }
+  function afApi(path) { return afApiBase() + path; }
+
+  /* af-trade: 带超时的 JSON 请求。全仓 42 处 fetch 无一处 AbortController —— 服务端挂起时
+   * 面板会永久停在「加载中…」。这里给 8s 上限，并把 404/401 与网络失败分开返回，
+   * 让调用方能说「此功能需要更新的服务端」而不是一句「加载失败」。 */
+  async function afFetchJson(path, opts) {
+    const o = opts || {};
+    const ms = o.timeoutMs || 8000;
+    let ctl = null, timer = null;
+    try {
+      if (typeof AbortController === 'function') { ctl = new AbortController(); timer = setTimeout(() => { try { ctl.abort(); } catch (e) {} }, ms); }
+      const tk = LS.getItem('af_token') || '';
+      const url = afApi(path) + (path.indexOf('?') < 0 ? '?' : '&') + 'token=' + encodeURIComponent(tk);
+      const init = { method: o.method || 'GET', signal: ctl ? ctl.signal : undefined };
+      if (o.body) { init.headers = { 'Content-Type': 'application/json' }; init.body = JSON.stringify(Object.assign({ token: tk }, o.body)); }
+      const r = await fetch(url, init);
+      const status = r.status;
+      let j = null;
+      try { j = await r.json(); } catch (e) { j = null; }
+      return { status, ok: !!(j && j.ok), json: j, offline: false, notFound: status === 404, auth: status === 401 || status === 403 };
+    } catch (e) {
+      const aborted = !!(e && (e.name === 'AbortError' || /abort/i.test(String(e.message || ''))));
+      return { status: 0, ok: false, json: null, offline: true, notFound: false, auth: false, aborted, msg: aborted ? '请求超时' : '网络不可达' };
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+  /** af-trade: 优雅降级文案（404/401 与断网分别说清，禁止永久「加载中…」） */
+  function afDegradeText(r) {
+    if (!r) return '读取失败（无响应）';
+    if (r.aborted) return '请求超时（服务端无响应），请稍后重试';
+    if (r.offline) return '连不上房间服务器（网络中断），请检查网络后重试';
+    if (r.auth) return '登录凭证已失效，请重新登录';
+    if (r.notFound) return '此功能需要更新的服务端（当前服务端没有这个接口）';
+    return (r.json && r.json.msg) ? String(r.json.msg) : ('读取失败（HTTP ' + r.status + '）');
+  }
+
+  /* af-trade: 物品权威表（GET /af/items，contract 1）----------------------------
+   * 硬编码 id→名称映射表已删除：value=36 曾标「小麦」实为小麦种子、28 标「猪肉」实为小麦、
+   * 19 标「鱼肉」实为杂鱼 —— 玩家看到的是别的物品的价格。名称一律走 nameOf(id)。 */
+  const afItems = { list: [], byId: new Map(), err: '', loadedAt: 0, loading: null };
+  function afItemsReady() { return afItems.byId.size > 0; }
+  function afLoadItems(force) {
+    if (afItems.loading) return afItems.loading;
+    if (!force && afItems.byId.size && Date.now() - afItems.loadedAt < 300000) return Promise.resolve(afItems.list);
+    afItems.loading = afFetchJson('/af/items').then(r => {
+      afItems.loading = null;
+      if (!r.ok || !r.json || !Array.isArray(r.json.items)) { afItems.err = afDegradeText(r); return afItems.list; }
+      afItems.err = '';
+      afItems.list = r.json.items.map(it => ({
+        id: Number(it.id), name: String(it.name || ('物品#' + it.id)),
+        type: Number(it.type || 0), quality: Number(it.quality || 0),
+        sellPrice: Number(it.sellPrice != null ? it.sellPrice : (it.sell_price || 0)),
+        icon: String(it.icon || ''),
+      }));
+      afItems.byId = new Map(afItems.list.map(it => [it.id, it]));
+      afItems.loadedAt = Date.now();
+      return afItems.list;
+    });
+    return afItems.loading;
+  }
+  /** 物品 id → 名称（唯一出口）。表未就绪/未知 id 时退回「#id」，绝不猜名字。 */
+  function nameOf(id) {
+    const n = Number(id);
+    const it = afItems.byId.get(n);
+    if (it) return it.name;
+    if (!afItemsReady()) { afLoadItems(); return '物品#' + (Number.isFinite(n) ? n : id); }
+    return '物品#' + (Number.isFinite(n) ? n : id);
+  }
+  function afItemOf(id) { return afItems.byId.get(Number(id)) || null; }
+  /** 本地背包持有量（knapData 镜像；服务端权威但本人客户端读本地缓存，见 HUD 金币同理） */
+  function afHold(id) {
+    try {
+      const raw = LS.getItem('knapData_100001');
+      if (!raw) return null;
+      const kn = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const p = (kn && kn.props || []).find(x => x && Number(x.id) === Number(id));
+      return p && Number.isFinite(Number(p.num)) ? Number(p.num) : 0;
+    } catch (e) { return null; }
+  }
+  /** af-trade: 成交对手 uid → 昵称。'mm'→做市商、'npc:x'→NPC 名（/af/npc-schedule 缓存）、
+   *  在线玩家→昵称、解析不到→uid 前 6 位。 */
+  const afNpcNames = new Map();
+  let afNpcNamesAt = 0, afNpcNamesLoading = false;
+  function afLoadNpcNames() {
+    if (afNpcNamesLoading || Date.now() - afNpcNamesAt < 600000) return;
+    afNpcNamesLoading = true;
+    afFetchJson('/af/npc-schedule').then(r => {
+      afNpcNamesLoading = false;
+      if (!r.ok || !r.json || !Array.isArray(r.json.npcs)) return;
+      for (const n of r.json.npcs) if (n && n.id != null) afNpcNames.set(String(n.id), String(n.name || ('NPC' + n.id)));
+      afNpcNamesAt = Date.now();
+    });
+  }
+  function afNickOf(owner) {
+    const s = String(owner == null ? '' : owner);
+    if (!s) return '—';
+    if (s === 'mm') return '做市商';
+    if (s === uid) return '我';
+    if (s.indexOf('npc:') === 0) {
+      afLoadNpcNames();
+      const nm = afNpcNames.get(s.slice(4));
+      return nm ? (nm + '（NPC）') : ('NPC#' + s.slice(4));
+    }
+    const list = (window._afState && window._afState.players) || [];
+    const p = list.find(x => String(x.uid) === s);
+    if (p && p.nick) return String(p.nick);
+    return s.slice(0, 6);
+  }
+  /** af-trade: act 统一出口 —— 未连接时明确回绝，不伪造成功 */
+  // 现实约束（实测 2026-12-16）：玩家通道 /ws 的协议白名单（server/src/gateway/protocol.ts GameMsg）
+  // 里没有 act —— act 只在 Agent 通道 /agent 上被处理。玩家 socket 发 act 会被回
+  // {t:'error', code:'bad_msg'}。这里记录发送时刻，收到 bad_msg 时把「为什么没生效」说清楚，
+  // 而不是让按钮点下去像什么都没发生（旧 UI 的「假成功」就是这么来的）。
+  let afActSentAt = 0, afActBlocked = false, afActGapToldAt = 0;
+  function afActGapHint() {
+    if (Date.now() - afActGapToldAt < 15000) return;
+    afActGapToldAt = Date.now();
+    const msg = '服务端未开放「玩家端 act」：/ws 协议白名单里只有 Agent 通道 /agent 能发 act，本次操作没被执行。请让 Agent 代做，或让房主升级服务端（把 act 加进玩家通道）。';
+    toast(msg, 'err');
+    if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '❌ ' + msg);
+  }
+  function afSendAct(action, extra) {
+    if (!connected || !ws || ws.readyState !== 1) { toast('未连接服务器，' + action + ' 未发送', 'err'); return false; }
+    try {
+      ws.send(JSON.stringify(Object.assign({ t: 'act', action: action }, extra || {})));
+      afActSentAt = Date.now();
+      return true;
+    }
+    catch (e) { toast('发送失败：' + ((e && e.message) || e), 'err'); return false; }
+  }
+  /** af-trade: 当前站立格（像素 → 格）；取不到时退回最近一次服务端权威坐标 */
+  function afMyCell() {
+    let p = null;
+    try { p = readPlayerPos(); } catch (e) {}
+    if (!p || !Number.isFinite(p.x)) p = lastServerPos;
+    if (!p || !Number.isFinite(p.x)) return null;
+    return { gx: Math.floor(Number(p.x) / 100), gy: Math.floor(Number(p.y) / 100), x: Number(p.x), y: Number(p.y), scene: p.scene };
+  }
+  /** af-trade: 单元格中心像素坐标（服务端 act 的 x/y 口径） */
+  function afCellPx(gx, gy) { return { x: Math.round(gx) * 100 + 50, y: Math.round(gy) * 100 + 50 }; }
+
+  /* af-trade: 独立样式注入（不并入任何既有 CSS 模板字符串，避免与并行改动互相覆盖） */
+  function afTradeCss() {
+    if (document.getElementById('af-trade-css')) return;
+    const css = document.createElement('style');
+    css.id = 'af-trade-css';
+    css.textContent = `
+      /* af-trade: 交易/农田面板通用件 */
+      .af-trade-dim { color: var(--af-c-text-dim); }
+      .af-trade-row { display: flex; align-items: center; gap: 6px; margin: 6px 0; flex-wrap: wrap; }
+      .af-trade-input { width: 64px; padding: 3px 6px; background: var(--af-c-glass-panel); color: var(--af-c-text);
+        border: 1px solid var(--af-c-edge); border-radius: 4px; font: 12px var(--af-font-px); }
+      .af-trade-input:focus { outline: 1px solid var(--af-c-gold); }
+      .af-trade-btn { cursor: pointer; padding: 3px 10px; border: 1px solid var(--af-c-moss); border-radius: 4px;
+        background: var(--af-c-glass-panel); color: var(--af-c-text); font: 12px var(--af-font-px); transition: filter .12s ease; }
+      .af-trade-btn:hover { filter: brightness(1.15); }
+      .af-trade-btn[disabled], .af-trade-btn.af-off { opacity: .45; cursor: not-allowed; }
+      .af-trade-btn.pri { border-color: var(--af-c-gold); color: var(--af-c-gold); }
+      .af-trade-btn.on { background: var(--af-c-moss); color: var(--af-c-light); border-color: var(--af-c-moss); }
+      .af-trade-seg { display: inline-flex; gap: 0; }
+      .af-trade-seg .af-trade-btn { border-radius: 0; }
+      .af-trade-seg .af-trade-btn:first-child { border-radius: 4px 0 0 4px; }
+      .af-trade-seg .af-trade-btn:last-child { border-radius: 0 4px 4px 0; }
+      .af-trade-card { border: 1px solid var(--af-c-edge); border-radius: 5px; padding: 6px 8px; margin: 6px 0;
+        background: var(--af-c-black-35); }
+      .af-trade-hd { font-size: 11px; color: var(--af-c-gold); letter-spacing: .5px; margin: 10px 0 4px; }
+      .af-trade-fee { font-size: 10px; color: var(--af-c-text-dim); border-left: 2px solid var(--af-c-gold);
+        padding-left: 6px; margin: 6px 0; line-height: 1.55; }
+      .af-trade-badge { display: inline-block; min-width: 16px; padding: 0 5px; margin-left: 3px; border-radius: 8px;
+        background: var(--af-c-danger); color: var(--af-c-bg); font-size: 10px; text-align: center; }
+      .af-trade-chart-hd { font-size: 10px; color: var(--af-c-text-dim); display: flex; gap: 6px; align-items: baseline; }
+      .af-trade-list { max-height: 150px; overflow-y: auto; scrollbar-width: thin; font-size: 11px; }
+      .af-trade-line { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+      .af-trade-line .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .af-trade-ok { color: var(--af-c-success); }
+      .af-trade-err { color: var(--af-c-danger); }
+      .af-trade-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; width: 116px; }
+      .af-trade-grid .af-trade-btn { padding: 3px 0; text-align: center; font-size: 12px; letter-spacing: -1px; }
+      .af-trade-grid .me { border-color: var(--af-c-gold); color: var(--af-c-gold); }
+    `;
+    document.head.appendChild(css);
+  }
+
   // ---------- 账号登录（一个账号 = 一个角色/存档，无 token 则先登录） ----------
   const LS = window.localStorage;
   // 本地存储占用估算（配额提示用）：逐 key 累加 value 长度，失败返回 0
@@ -548,6 +739,7 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     injectAgentUI();
     injectSocialUI();
     injectDmUI();
+    try { injectAfTradeUI(); } catch (e) { console.warn('[af-trade] 农田面板注入失败', e && e.message); }  // af-trade
   }
 
   // M2 toast 统一入口（AFUNI 缺失/异常静默降级；同屏上限 3 由 AFUNI 内建；M5：伴随 SFX）
@@ -715,6 +907,19 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
         }
         case 'task_done': if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', msg.msg); break;
         case 'task_list': onTaskList(msg); break;
+        // af-trade: act 回执（服务端 ws.ts:1845 发 t:'result'；contract 7 起「播种被丢弃」等
+        // 本地可见性回执走 t:'act_result'）。此前全仓没有 result 分支 —— 犁地/播种/浇水/
+        // 挂单失败的回执被静默丢掉，客户端继续显示「已种下」，就是「作物假设成功」那条 blocker。
+        case 'result':
+        case 'act_result': if (window.__AF_ACT_RESULT__) window.__AF_ACT_RESULT__(msg); break;
+        // af-trade: 服务端协议层拒绝（如玩家通道发 act → bad_msg）。此前该消息无分支，
+        // 表现为「点了没反应」；现在把原因说给玩家，并记住「玩家端 act 不可用」。
+        case 'error': {
+          const code = String(msg.code || '');
+          if (code === 'bad_msg' && Date.now() - afActSentAt < 5000) { afActBlocked = true; afActGapHint(); }
+          else if (msg.msg) toast(String(msg.msg), 'err');
+          break;
+        }
         case 'agent_activity': {
           if (msg.activity && window.__AF_AGENT_ACTIVITY__) {
             const waiting = msg.activity.includes('让位') || msg.activity.includes('停下') || msg.activity.includes('等你');
@@ -2599,65 +2804,282 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     const marketPanel = document.createElement('div');
     marketPanel.id = 'af-market-panel';
     marketPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">订单簿行情</b><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
+    marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">市场 · 订单簿</b><span style="font-size:10px;color:var(--af-c-text-dim)">手续费 10%</span><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
       '<div id="af-market-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">' +
-      '<select id="af-market-item" style="margin-bottom:6px;padding:4px;background:var(--af-c-glass-panel);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:4px;font:12px var(--af-font-px)">' +
-        '<option value="36">小麦 (36)</option><option value="37">玉米 (37)</option><option value="38">土豆 (38)</option><option value="96">胡萝卜 (96)</option><option value="28">猪肉 (28)</option><option value="19">鱼肉 (19)</option>' +
-      '</select>' +
-      '<div id="af-market-quote" style="font-size:11px;color:var(--af-c-text-dim);margin:6px 0">加载中…</div>' +
-      '<div id="af-market-book" style="font-size:11px;color:var(--af-c-text-dim);max-height:200px;overflow-y:auto;border-top:1px dashed var(--af-c-edge);padding-top:6px">暂无挂单</div>' +
-      '<p style="font-size:11px;color:var(--af-c-text-dim);margin-top:8px;border-left:2px solid var(--af-c-gold);padding-left:6px">要挂单 / 撤单，请通过指挥消息告诉你的 Agent 下单。</p>' +
+        '<select id="af-market-item" style="width:100%;margin-bottom:6px;padding:4px;background:var(--af-c-glass-panel);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:4px;font:12px var(--af-font-px)">' +
+          '<option value="">物品表加载中…</option>' +
+        '</select>' +
+        '<div id="af-market-chart" style="margin:2px 0 6px"></div>' +
+        '<div id="af-market-quote" style="font-size:11px;color:var(--af-c-text-dim);margin:6px 0">加载中…</div>' +
+        '<div id="af-market-book" style="font-size:11px;color:var(--af-c-text-dim);max-height:180px;overflow-y:auto;border-top:1px dashed var(--af-c-edge);padding-top:6px">加载中…</div>' +
+        '<div class="af-trade-hd">我的挂单</div>' +
+        '<div id="af-market-mine" class="af-trade-list"><span class="af-trade-dim">加载中…</span></div>' +
+        '<div class="af-trade-hd">挂单</div>' +
+        '<div class="af-trade-row">' +
+          '<span class="af-trade-seg">' +
+            '<span class="af-trade-btn on" id="af-market-side-buy" data-side="buy">买入</span>' +
+            '<span class="af-trade-btn" id="af-market-side-sell" data-side="sell">卖出</span>' +
+          '</span>' +
+          '<span class="af-trade-dim" style="font-size:11px">价格</span>' +
+          '<input id="af-market-price" class="af-trade-input" type="number" min="1" step="1" placeholder="单价">' +
+          '<span class="af-trade-dim" style="font-size:11px">数量</span>' +
+          '<input id="af-market-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
+        '</div>' +
+        '<div class="af-trade-row">' +
+          '<span class="af-trade-btn" id="af-market-bid1">用买一</span>' +
+          '<span class="af-trade-btn" id="af-market-ask1">用卖一</span>' +
+          '<span class="af-trade-btn pri" id="af-market-place">挂单</span>' +
+          '<span id="af-market-est" class="af-trade-dim" style="font-size:11px;margin-left:auto"></span>' +
+        '</div>' +
+        '<div class="af-trade-fee">系统收取 <b>10%</b> 成交手续费（回收销毁）：<b>卖方实收 90%</b>；买方按限价预留、成交价取挂单方价格，多预留的价差当场退回。挂单即冻结金币（买）/物品（卖），撤单原路退还。</div>' +
+        '<div id="af-market-warn" style="display:none;font-size:10px;color:var(--af-c-danger);line-height:1.5"></div>' +
       '</div>';
     document.body.appendChild(marketPanel);
-    aOn(marketBtn, () => { loadMarket(); toast('订单簿已加载，按 ESC 或点击空白处关闭', 'info'); marketPanel.style.pointerEvents = 'none'; marketPanel.style.opacity = '0.3'; setTimeout(() => { marketPanel.style.pointerEvents = ''; marketPanel.style.opacity = ''; marketPanel.style.display = 'flex'; }, 1500); });
+    // af-trade: 面板立即显示（原实现 display 在 1.5s 的 setTimeout 里才置 flex，点「行情」有一秒半空白 = 「点了没反应」）
+    aOn(marketBtn, () => { marketPanel.style.display = 'flex'; loadMarket(); });
     aOn(document.getElementById('af-market-x'), () => { marketPanel.style.display = 'none'; });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { marketPanel.style.display = 'none'; noticePanel.style.display = 'none'; craftPanel.style.display = 'none'; npcPanel.style.display = 'none'; poiPanel.style.display = 'none'; bigmapPanel.style.display = 'none'; relayPanel.style.display = 'none'; } });
-    document.getElementById('af-market-item').addEventListener('change', (e) => { loadMarket(Number(e.target.value)); });
+
+    /* af-trade 市场（挂单/撤单/我的挂单/OHLC/成交对手昵称） ------------------------
+     * 服务端协议（server/src/gateway/ws.ts:1388-1426）：
+     *   {t:'act', action:'trade', op:'place',  itemId|item, side:'buy'|'sell', price, qty}
+     *   {t:'act', action:'trade', op:'cancel', itemId|item, orderId}   ← cancel 必须带 item
+     * 回执为 {t:'result'|'act_result', action:'trade', ok, msg, orderId, resting, fills, fillCount}。 */
+    let afMktItem = (function () { try { const v = Number(localStorage.getItem('af_mkt_item')); return Number.isFinite(v) && v > 0 ? v : 36; } catch (e) { return 36; } })();
+    let afMktSide = 'buy';
+    let afMktView = null;      // 最近一次 /af/market/{id} 响应
+    let afMktMineList = [];
+
+    function afMktFillItems() {
+      const sel = document.getElementById('af-market-item');
+      if (!sel) return;
+      const list = afItems.list;
+      if (!list.length) {
+        sel.innerHTML = '<option value="' + afMktItem + '">' + escHtml(afItems.err || '物品表加载中…') + ' (' + afMktItem + ')</option>';
+        sel.value = String(afMktItem);
+        return;
+      }
+      const groups = [
+        { label: '作物', test: it => it.type === 8 },
+        { label: '种子', test: it => it.type === 4 },
+        { label: '材料/畜产', test: it => it.type === 6 || it.type === 3 },
+        { label: '其它有价', test: it => [8, 4, 6, 3].indexOf(it.type) < 0 && it.sellPrice > 0 },
+      ];
+      const used = new Set();
+      let h = '';
+      for (const g of groups) {
+        const rows = list.filter(it => g.test(it) && !used.has(it.id));
+        if (!rows.length) continue;
+        rows.forEach(it => used.add(it.id));
+        h += '<optgroup label="' + g.label + '">' + rows.map(it =>
+          '<option value="' + it.id + '">' + escHtml(it.name) + ' (' + it.id + ') · 参考' + it.sellPrice + '</option>').join('') + '</optgroup>';
+      }
+      if (!used.has(afMktItem)) h = '<option value="' + afMktItem + '">' + escHtml(nameOf(afMktItem)) + ' (' + afMktItem + ')</option>' + h;
+      sel.innerHTML = h;
+      sel.value = String(afMktItem);
+    }
+
+    /** af-trade: 迷你走势（7 日 OHLC 的收盘价折线；样本 <2 天不发假图） */
+    function afMktSpark(rows) {
+      const rs = (rows || []).filter(r => r && Number.isFinite(Number(r.close)));
+      if (!rs.length) return '<div class="af-trade-dim" style="font-size:10px">近 7 日没有成交，暂无走势</div>';
+      const w = 300, h = 42, pad = 3;
+      const hi = Math.max.apply(null, rs.map(r => Number(r.high != null ? r.high : r.close)));
+      const lo = Math.min.apply(null, rs.map(r => Number(r.low != null ? r.low : r.close)));
+      const span = Math.max(1, hi - lo);
+      if (rs.length === 1) {
+        // 只有今天一天成交：画一个点 + 当日高低，不硬拉一条假折线
+        const d = rs[0];
+        return '<div class="af-trade-chart-hd"><span>今日成交</span><b>收 ' + Number(d.close) + '</b>' +
+          '<span style="margin-left:auto">低 ' + lo + ' · 高 ' + hi + ' · 量 ' + (d.volume != null ? d.volume : '—') + '</span></div>' +
+          '<div style="height:42px;display:flex;align-items:center;border-bottom:1px dashed var(--af-c-edge)">' +
+          '<span style="width:8px;height:8px;border-radius:50%;background:var(--af-c-gold);display:inline-block"></span>' +
+          '<span class="af-trade-dim" style="font-size:10px;margin-left:6px">仅 1 个交易日的数据，走势随成交积累</span></div>';
+      }
+      const X = i => pad + (w - pad * 2) * (i / (rs.length - 1));
+      const Y = v => pad + (h - pad * 2) * (1 - (v - lo) / span);
+      const pts = rs.map((r, i) => X(i).toFixed(1) + ',' + Y(Number(r.close)).toFixed(1)).join(' ');
+      const first = Number(rs[0].close), last = Number(rs[rs.length - 1].close);
+      const pct = first > 0 ? ((last - first) / first) * 100 : 0;
+      const col = pct >= 0 ? 'var(--af-c-success)' : 'var(--af-c-danger)';
+      return '<div class="af-trade-chart-hd"><span>7 日走势</span><b style="color:' + col + '">' + (pct >= 0 ? '+' : '') + pct.toFixed(1) + '%</b>' +
+        '<span style="margin-left:auto">低 ' + lo + ' · 高 ' + hi + ' · 今收 ' + last + '</span></div>' +
+        '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none" width="100%" height="42" style="display:block">' +
+        '<polyline fill="none" stroke="' + col + '" stroke-width="1.6" points="' + pts + '"/></svg>';
+    }
+
+    function afMktEst() {
+      const est = document.getElementById('af-market-est');
+      if (!est) return;
+      const warn = document.getElementById('af-market-warn');
+      if (warn) {
+        warn.style.display = afActBlocked ? 'block' : 'none';
+        if (afActBlocked) warn.textContent = '⚠ 当前服务端未开放玩家端 act：挂单/撤单不会被执行（协议白名单只在 Agent 通道）。请让 Agent 代下单，或让房主升级服务端。';
+      }
+      const price = Number((document.getElementById('af-market-price') || {}).value);
+      const qty = Number((document.getElementById('af-market-qty') || {}).value);
+      if (!Number.isFinite(price) || !Number.isFinite(qty) || price <= 0 || qty <= 0) { est.textContent = ''; return; }
+      const gross = Math.round(price) * Math.round(qty);
+      if (afMktSide === 'sell') {
+        const net = gross - Math.round(gross * 0.1);
+        const hold = afHold(afMktItem);
+        const lack = hold != null && hold < qty ? ' · <span class="af-trade-err">持有 ' + hold + '，不够</span>' : (hold != null ? ' · 持有 ' + hold : '');
+        est.innerHTML = '预估实收 <b>' + net + '</b>（手续费 ' + (gross - net) + '）' + lack;
+      } else {
+        const coins = afHold(1);
+        const lack = coins != null && coins < gross ? ' · <span class="af-trade-err">金币 ' + coins + '，不够</span>' : (coins != null ? ' · 金币 ' + coins : '');
+        est.innerHTML = '需预留 <b>' + gross + '</b>' + lack;
+      }
+    }
+
+    function afMktFillPrice(kind) {
+      const v = afMktView || {};
+      const bids = (v.book && v.book.bids) || [], asks = (v.book && v.book.asks) || [];
+      const p = kind === 'bid' ? (bids[0] && bids[0].price) : (asks[0] && asks[0].price);
+      const inp = document.getElementById('af-market-price');
+      if (!inp) return;
+      if (!p) { toast(kind === 'bid' ? '当前没有买盘' : '当前没有卖盘', 'err'); return; }
+      inp.value = String(p);
+      afMktEst();
+    }
+
+    function afMktPlace() {
+      const pi = document.getElementById('af-market-price'), qi = document.getElementById('af-market-qty');
+      const price = Number(pi && pi.value), qty = Number(qi && qi.value);
+      if (!Number.isInteger(price) || price <= 0) { toast('价格需为正整数', 'err'); return; }
+      if (!Number.isInteger(qty) || qty <= 0) { toast('数量需为正整数', 'err'); return; }
+      if (!afMktItem) { toast('先选择物品', 'err'); return; }
+      // 本地先拦一次（服务端同样会拒，但别让玩家白等一趟回执）
+      if (afMktSide === 'sell') {
+        const hold = afHold(afMktItem);
+        if (hold != null && hold < qty) { toast('物品不足：持有 ' + hold + '，要卖 ' + qty, 'err'); return; }
+      }
+      afSendAct('trade', { op: 'place', itemId: afMktItem, side: afMktSide, price: price, qty: qty });
+    }
+
+    function afMktCancel(orderId, itemId) {
+      if (!orderId) return;
+      afSendAct('trade', { op: 'cancel', orderId: Number(orderId), itemId: Number(itemId || afMktItem) });
+    }
+
+    function afMktRenderMine() {
+      const box = document.getElementById('af-market-mine');
+      if (!box) return;
+      if (!afMktMineList.length) { box.innerHTML = '<span class="af-trade-dim">没有未成交挂单（挂单后在这里撤单）</span>'; return; }
+      box.innerHTML = afMktMineList.map(o => {
+        const nm = nameOf(o.item);
+        const sideCn = o.side === 'sell' ? '卖' : '买';
+        const cls = o.side === 'sell' ? 'af-trade-err' : 'af-trade-ok';
+        return '<div class="af-trade-line">' +
+          '<span class="' + cls + '">' + sideCn + '</span>' +
+          '<span class="nm">' + escHtml(nm) + ' @' + o.price + ' × ' + (o.remain != null ? o.remain : o.qty) +
+            ' <span class="af-trade-dim">#' + o.id + (o.filled ? ' 已成' + o.filled : '') + '</span></span>' +
+          '<span class="af-trade-btn" data-cancel="' + o.id + '" data-citem="' + o.item + '">撤单</span>' +
+          '</div>';
+      }).join('');
+      box.querySelectorAll('[data-cancel]').forEach(b => {
+        aOn(b, () => afMktCancel(Number(b.getAttribute('data-cancel')), Number(b.getAttribute('data-citem'))));
+      });
+    }
+
+    async function afMktLoadMine() {
+      const box = document.getElementById('af-market-mine');
+      const r = await afFetchJson('/af/market/mine');
+      if (!r.ok || !r.json || !Array.isArray(r.json.orders)) {
+        afMktMineList = [];
+        if (box) box.innerHTML = '<span class="af-trade-dim">' + escHtml(afDegradeText(r)) + '</span>';
+        return;
+      }
+      afMktMineList = r.json.orders;
+      afMktRenderMine();
+    }
 
     async function loadMarket(itemId) {
       const bd = document.getElementById('af-market-bd');
       if (!bd) return;
-      const sel = document.getElementById('af-market-item');
-      const id = itemId || (sel ? Number(sel.value) : 36);
+      afTradeCss();
+      if (itemId) afMktItem = Number(itemId);
+      const id = afMktItem;
+      try { localStorage.setItem('af_mkt_item', String(id)); } catch (e) {}
+      afLoadItems().then(() => { afMktFillItems(); afMktEst(); });
       const quote = document.getElementById('af-market-quote');
       const book = document.getElementById('af-market-book');
+      const chart = document.getElementById('af-market-chart');
       if (quote) quote.textContent = '加载中…';
-      try {
-        const token = localStorage.getItem('af_token') || '';
-        const r = await fetch('/af/market/' + id + '?token=' + encodeURIComponent(token));
-        const j = await r.json();
-        if (!j.ok) { if (quote) quote.textContent = '加载失败'; return; }
-        const bids = (j.book && j.book.bids) || [];
-        const asks = (j.book && j.book.asks) || [];
-        const fills = (j.fills || []).slice(-10).reverse();
-        const bestBid = bids.length ? bids[0].price : null;
-        const bestAsk = asks.length ? asks[0].price : null;
-        if (quote) {
-          quote.innerHTML = '<b>买一</b>：' + (bestBid != null ? bestBid : '—') + '　<b>卖一</b>：' + (bestAsk != null ? bestAsk : '—') +
-            '　<b>基价</b>：' + (j.basePrice != null ? j.basePrice : '—');
-        }
-        if (book) {
-          if (!fills.length && !bids.length && !asks.length) {
-            book.innerHTML = '<span style="color:var(--af-c-text-dim)">暂无挂单与成交</span>';
-          } else {
-            let h = '';
-            if (bids.length) {
-              h += '<div style="margin-bottom:4px"><b style="color:var(--af-c-success)">买盘</b></div>';
-              h += bids.slice(0, 5).map(l => '<div>@' + l.price + ' × ' + l.qty + '</div>').join('');
-            }
-            if (asks.length) {
-              h += '<div style="margin:4px 0"><b style="color:var(--af-c-danger)">卖盘</b></div>';
-              h += asks.slice(0, 5).map(l => '<div>@' + l.price + ' × ' + l.qty + '</div>').join('');
-            }
-            if (fills.length) {
-              h += '<div style="margin:4px 0 2px"><b>最近成交</b></div>';
-              h += fills.map(f => '<div>@' + f.price + ' × ' + f.qty + ' <span style="color:var(--af-c-text-dim)">' + (f.taker || '') + '/' + (f.maker || '') + '</span></div>').join('');
-            }
-            book.innerHTML = h;
+      if (book) book.textContent = '加载中…';
+      afMktLoadMine();
+      const r = await afFetchJson('/af/market/' + id + '?days=7');
+      if (!r.ok || !r.json) {
+        const msg = afDegradeText(r);
+        if (quote) quote.textContent = msg;
+        if (book) book.textContent = '';
+        if (chart) chart.innerHTML = '';
+        return;
+      }
+      const j = r.json;
+      afMktView = j;
+      const bids = (j.book && j.book.bids) || [];
+      const asks = (j.book && j.book.asks) || [];
+      const fills = (j.fills || []).slice(-10).reverse();
+      const bestBid = bids.length ? bids[0].price : null;
+      const bestAsk = asks.length ? asks[0].price : null;
+      if (chart) chart.innerHTML = afMktSpark(j.ohlc);
+      if (quote) {
+        quote.innerHTML = '<b>' + escHtml(nameOf(id)) + '</b> #' + id + '　' +
+          '<span class="af-trade-ok">买一 ' + (bestBid != null ? bestBid : '—') + '</span>　' +
+          '<span class="af-trade-err">卖一 ' + (bestAsk != null ? bestAsk : '—') + '</span>　' +
+          '<span class="af-trade-dim">基价 ' + (j.basePrice != null ? j.basePrice : '—') + '</span>';
+      }
+      if (book) {
+        if (!fills.length && !bids.length && !asks.length) {
+          book.innerHTML = '<span class="af-trade-dim">暂无挂单与成交</span>';
+        } else {
+          let h = '';
+          if (bids.length) {
+            h += '<div style="margin-bottom:2px"><b class="af-trade-ok">买盘</b></div>';
+            h += bids.slice(0, 5).map(l => '<div>@' + l.price + ' × ' + l.qty + '</div>').join('');
           }
+          if (asks.length) {
+            h += '<div style="margin:4px 0 2px"><b class="af-trade-err">卖盘</b></div>';
+            h += asks.slice(0, 5).map(l => '<div>@' + l.price + ' × ' + l.qty + '</div>').join('');
+          }
+          if (fills.length) {
+            h += '<div style="margin:4px 0 2px"><b>最近成交</b></div>';
+            // af-trade: 对手不再是裸 uid/maker/taker —— mm=做市商、npc:x=NPC 名、uid=在线昵称或前 6 位
+            h += fills.map(f => '<div>@' + f.price + ' × ' + f.qty +
+              ' <span class="af-trade-dim">' + escHtml(afNickOf(f.taker)) + ' ← ' + escHtml(afNickOf(f.maker)) + '</span></div>').join('');
+          }
+          book.innerHTML = h;
         }
-      } catch (e) { if (quote) quote.textContent = '加载失败'; }
+      }
     }
+
+    // 初始化：下拉、方向、挂单/撤单按钮（勿放在 loadMarket 里，避免每次重渲染重复绑定）
+    (function afMktInit() {
+      afTradeCss();
+      const sel = document.getElementById('af-market-item');
+      if (sel) sel.addEventListener('change', (e) => { afMktItem = Number(e.target.value) || afMktItem; loadMarket(afMktItem); });
+      const buy = document.getElementById('af-market-side-buy'), sell = document.getElementById('af-market-side-sell');
+      const setSide = (s) => {
+        afMktSide = s;
+        if (buy) buy.classList.toggle('on', s === 'buy');
+        if (sell) sell.classList.toggle('on', s === 'sell');
+        afMktEst();
+      };
+      aOn(buy, () => setSide('buy'));
+      aOn(sell, () => setSide('sell'));
+      aOn(document.getElementById('af-market-place'), afMktPlace);
+      aOn(document.getElementById('af-market-bid1'), () => afMktFillPrice('bid'));
+      aOn(document.getElementById('af-market-ask1'), () => afMktFillPrice('ask'));
+      const pr = document.getElementById('af-market-price'), qt = document.getElementById('af-market-qty');
+      if (pr) pr.addEventListener('input', afMktEst);
+      if (qt) qt.addEventListener('input', afMktEst);
+      setSide('buy');
+      afLoadItems().then(() => { afMktFillItems(); afMktEst(); });
+      // 市场动作回执：刷新行情 + 我的挂单（act-result 全局钩子在本文件 _afActResult）
+      window.__AF_MKT_REFRESH__ = () => { if (marketPanel.style.display === 'flex') loadMarket(); };
+    })();
+
 
     // --- U3 公告板浮动按钮 + 面板（open-work §五 U3） ---
     const noticeBtn = document.createElement('div');
@@ -2683,7 +3105,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       bd.textContent = '加载中…';
       try {
         const token = localStorage.getItem('af_token') || '';
-        const r = await fetch('/af/notices?since=0&token=' + encodeURIComponent(token));
+        // af-trade: 走统一基址（相对路径在「静态资源来自 CDN」的部署下会打到静态源）
+        const r = await fetch(afApi('/af/notices?since=0&token=' + encodeURIComponent(token)));
         const j = await r.json();
         if (!j.ok || !j.notices || !j.notices.length) {
           bd.innerHTML = '<p style="color:var(--af-c-text-dim);font-size:12px">暂无公告。</p>';
@@ -2715,59 +3138,107 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     craftPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">加工链</b><span id="af-craft-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
       '<div id="af-craft-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(craftPanel);
-    aOn(craftBtn, () => { loadCraft(); toast('工坊已加载，按 ESC 或点击空白处关闭', 'info'); craftPanel.style.pointerEvents = 'none'; craftPanel.style.opacity = '0.3'; setTimeout(() => { craftPanel.style.pointerEvents = ''; craftPanel.style.opacity = ''; craftPanel.style.display = 'flex'; }, 1500); });
-    aOn(document.getElementById('af-craft-x'), () => { craftPanel.style.display = 'none'; });
+    // af-trade: 立即显示（原实现 1.5s 后才 display:flex，期间面板不可见）
+    aOn(craftBtn, () => { craftPanel.style.display = 'flex'; loadCraft(); });
+    aOn(document.getElementById('af-craft-x'), () => { craftPanel.style.display = 'none'; afCraftStopTick(); });
+
+    /* af-trade 加工：倒计时改为真实 setInterval 递减 ----------------------------------
+     * 原实现 remainMs 只在 loadCraft() 那一刻算一次，显示「120s」后永远不动、到点也不会
+     * 变成「✅ 可收取」→ 玩家以为卡死。这里把「就绪时刻」落成本地绝对时间，每秒重绘一次，
+     * 归零时自动换可收取按钮，并停表（面板关闭也停，不空转）。 */
+    const afCraftTick = { timer: null, jobs: [] };
+    function afCraftStopTick() { if (afCraftTick.timer) { clearInterval(afCraftTick.timer); afCraftTick.timer = null; } }
+    function afCraftRenderJobs() {
+      const box = document.getElementById('af-craft-jobs');
+      if (!box) return;
+      const jobs = afCraftTick.jobs;
+      if (!jobs.length) { box.innerHTML = '<span class="af-trade-dim">没有在做的活（开工后在这里等倒计时）</span>'; return; }
+      const now = Date.now();
+      box.innerHTML = jobs.map(jb => {
+        const left = Math.max(0, jb.readyAt - now);
+        const s = Math.ceil(left / 1000);
+        const done = left <= 0;
+        const cnt = done
+          ? '<span class="af-trade-ok">✅ 可收取</span>'
+          : '<b>' + Math.floor(s / 60) + ':' + ('0' + (s % 60)).slice(-2) + '</b>';
+        const btn = done
+          ? ' <span class="af-trade-btn pri af-craft-collect" data-job="' + escHtml(jb.jobId) + '">收取</span>'
+          : '';
+        return '<div class="af-trade-line"><span class="nm"><b>' + escHtml(jb.name || jb.recipeId) + '</b>：' + cnt +
+          '<span class="af-trade-dim">（+' + (jb.payout != null ? jb.payout : '?') + '金币）</span></span>' + btn + '</div>';
+      }).join('');
+      box.querySelectorAll('.af-craft-collect').forEach(b => {
+        aOn(b, () => afCraftCollect(b.getAttribute('data-job')));
+      });
+    }
+    function afCraftStartTick() {
+      afCraftStopTick();
+      afCraftTick.timer = setInterval(() => {
+        const p = document.getElementById('af-craft-panel');
+        if (!p || p.style.display === 'none') { afCraftStopTick(); return; }  // 面板关掉就停表，不空转
+        afCraftRenderJobs();
+        // 全部到点后停表（再开工会重新启动），避免后台空转
+        if (!afCraftTick.jobs.some(j => j.readyAt > Date.now())) afCraftStopTick();
+      }, 1000);
+    }
+    async function afCraftCollect(jobId) {
+      const r = await afFetchJson('/af/craft/collect', { method: 'POST', body: { jobId: String(jobId) } });
+      const ok = r.ok;
+      const m = ok ? ('✅ 收取 ' + ((r.json && r.json.payout) || '') + ' 金币') : ('❌ ' + afDegradeText(r));
+      if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', m);
+      toast(ok ? '已收取' : (r.json && r.json.msg) || afDegradeText(r), ok ? 'ok' : 'err');
+      loadCraft();
+    }
+    async function afCraftStart(recipeId) {
+      const r = await afFetchJson('/af/craft/start', { method: 'POST', body: { recipeId: String(recipeId) } });
+      const ok = r.ok;
+      const m = (r.json && r.json.msg) || (ok ? '已开工' : afDegradeText(r));
+      if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', (ok ? '✅ ' : '❌ ') + m);
+      toast(m, ok ? 'ok' : 'err');
+      loadCraft();
+    }
 
     async function loadCraft() {
       const bd = document.getElementById('af-craft-bd');
       if (!bd) return;
       bd.textContent = '加载中…';
-      try {
-        const token = localStorage.getItem('af_token') || '';
-        const r = await fetch('/af/craft?token=' + encodeURIComponent(token));
-        const j = await r.json();
-        if (!j.ok) { bd.textContent = '加载失败'; return; }
-        const jobs = j.jobs || [];
-        const recipes = j.recipes || [];
-        let h = '';
-        if (jobs.length) {
-          h += '<div style="margin-bottom:8px"><b>进行中</b></div>';
-          h += jobs.map(jb => {
-            const remain = jb.remainMs > 0 ? Math.ceil(jb.remainMs / 1000) + 's' : '✅ 可收取';
-            const btn = jb.remainMs > 0 ? '' : ' <button data-job="' + jb.jobId + '" class="af-craft-collect" style="padding:2px 8px;border:1px solid var(--af-c-gold);background:var(--af-c-glass-panel);color:var(--af-c-gold);border-radius:4px;cursor:pointer;font:11px var(--af-font-px)">收取</button>';
-            return '<div style="margin-bottom:4px;font-size:11px"><b>' + escHtml(jb.name || jb.recipeId) + '</b>：' + remain + '（+' + jb.payout + '金币）' + btn + '</div>';
-          }).join('');
-          h += '<div style="height:1px;background:var(--af-c-edge);margin:8px 0"></div>';
-        }
-        h += '<div style="margin-bottom:6px"><b>配方</b></div>';
-        h += recipes.map(r => {
-          const inputStr = Object.keys(r.inputs || {}).map(k => k + '×' + r.inputs[k]).join(' + ');
-          return '<div style="margin-bottom:6px;font-size:11px;display:flex;align-items:center;gap:6px">' +
-            '<span style="flex:1"><b>' + escHtml(r.name) + '</b>（' + r.id + '）：' + inputStr + ' · ' + Math.round(r.ms / 60000) + 'min · ' + r.mul + 'x</span>' +
-            '<button data-recipe="' + r.id + '" class="af-craft-start" style="padding:2px 8px;border:1px solid var(--af-c-moss);background:var(--af-c-glass-panel);color:var(--af-c-text);border-radius:4px;cursor:pointer;font:11px var(--af-font-px)">开始</button>' +
-            '</div>';
-        }).join('');
-        bd.innerHTML = h;
-        // 绑定按钮
-        bd.querySelectorAll('.af-craft-start').forEach(b => {
-          aOn(b, async () => {
-            const token = localStorage.getItem('af_token') || '';
-            const rr = await fetch('/af/craft/start', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, recipeId: b.dataset.recipe }) });
-            const jj = await rr.json();
-            if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', (jj.ok ? '✅ ' : '❌ ') + (jj.msg || ''));
-            loadCraft();
-          });
-        });
-        bd.querySelectorAll('.af-craft-collect').forEach(b => {
-          aOn(b, async () => {
-            const token = localStorage.getItem('af_token') || '';
-            const rr = await fetch('/af/craft/collect', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, jobId: b.dataset.job }) });
-            const jj = await rr.json();
-            if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', (jj.ok ? '✅ ' : '❌ ') + (jj.msg || ''));
-            loadCraft();
-          });
-        });
-      } catch (e) { bd.textContent = '加载失败'; }
+      afTradeCss();
+      afLoadItems();
+      const r = await afFetchJson('/af/craft');
+      if (!r.ok || !r.json) { bd.innerHTML = '<span class="af-trade-dim">' + escHtml(afDegradeText(r)) + '</span>'; return; }
+      const j = r.json;
+      const jobs = j.jobs || [];
+      const recipes = j.recipes || [];
+      // 就绪时刻 = 现在 + 服务端剩余（服务端 remainMs 已是权威差值）
+      afCraftTick.jobs = jobs.map(jb => Object.assign({}, jb, { readyAt: Date.now() + Math.max(0, Number(jb.remainMs) || 0) }));
+      let h = '';
+      h += '<div class="af-trade-hd">进行中（' + jobs.length + '/' + (j.maxJobs != null ? j.maxJobs : '?') + '）</div>';
+      h += '<div id="af-craft-jobs" class="af-trade-list"></div>';
+      h += '<div class="af-trade-hd">配方</div>';
+      h += recipes.map(rc => {
+        // af-trade: 材料显示名称 + 持有量对比（x/所需），不再渲染裸 id（原来显示「28×5」）
+        const keys = Object.keys(rc.inputs || {});
+        const inputStr = keys.map(k => {
+          const need = Number(rc.inputs[k]) || 0;
+          const have = afHold(Number(k));
+          const enough = have == null || have >= need;
+          return escHtml(nameOf(Number(k))) + '×' + need +
+            '<span class="' + (enough ? 'af-trade-dim' : 'af-trade-err') + '">（' + (have == null ? '?' : have) + '/' + need + '）</span>';
+        }).join(' + ');
+        const canDo = keys.every(k => { const have = afHold(Number(k)); return have == null || have >= (Number(rc.inputs[k]) || 0); });
+        return '<div class="af-trade-card" style="padding:5px 8px">' +
+          '<div class="af-trade-line"><span class="nm"><b>' + escHtml(rc.name) + '</b> <span class="af-trade-dim">#' + escHtml(rc.id) + '</span></span>' +
+          '<span class="af-trade-btn ' + (canDo ? '' : 'af-off') + ' af-craft-start" data-recipe="' + escHtml(rc.id) + '">开始</span></div>' +
+          '<div style="font-size:10px;line-height:1.55;color:var(--af-c-text-dim);word-break:break-word">' +
+          inputStr + ' · ' + Math.round(Number(rc.ms) / 60000) + 'min · 产出 ×' + rc.mul + '</div>' +
+          '</div>';
+      }).join('') || '<span class="af-trade-dim">服务端未下发配方</span>';
+      bd.innerHTML = h;
+      afCraftRenderJobs();
+      if (afCraftTick.jobs.some(jb => jb.readyAt > Date.now())) afCraftStartTick(); else afCraftStopTick();
+      bd.querySelectorAll('.af-craft-start').forEach(b => {
+        aOn(b, () => afCraftStart(b.getAttribute('data-recipe')));
+      });
     }
 
     // --- U4 NPC 日程浮动按钮 + 面板（open-work §五 U4） ---
@@ -4362,6 +4833,332 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
 
   // ★ 区域名兜底定时器：每 500ms 强制覆盖，防止原版代码在 mod 之前写入旧名
   setInterval(() => { try { injectAreaName(); } catch (e) {} }, 500);
+
+  /* ══════════════════════════════════════════════════════════════════════════
+   * af-trade：农业与物资 + 市场回执（第二轮 UI 修复 · 交易与农业分区）
+   * 依赖：ws/connected/toast/afSendAct/afFetchJson/afApi/nameOf/afHold（本文件上方）
+   * 不改动 af-ui/**、server/**、tools/**；样式走独立 <style id="af-trade-css">。
+   * ══════════════════════════════════════════════════════════════════════════ */
+
+  // act 回执统一出口（ws 分支 'result' | 'act_result' 调用）
+  const AF_ACT_CN = {
+    till: '犁地', plant: '播种', water: '浇水', harvest: '收获', chop: '砍树',
+    fish: '钓鱼', mine: '挖矿', place: '安装', recycle: '回炉', buy: '购买', trade: '市场',
+  };
+  const AF_ACT_MARKET = ['trade', 'recycle', 'buy'];
+  const AF_ACT_FARM = ['till', 'plant', 'water', 'harvest', 'chop', 'fish', 'mine', 'place'];
+  function afActCn(a) { return AF_ACT_CN[a] || a; }
+  window.__AF_ACT_RESULT__ = function (msg) {
+    if (!msg || typeof msg !== 'object') return;
+    const action = String(msg.action || '');
+    const isMkt = AF_ACT_MARKET.indexOf(action) >= 0;
+    const isFarm = AF_ACT_FARM.indexOf(action) >= 0;
+    if (!isMkt && !isFarm) return;                       // 其它动作（社交/任务等）不在此回显
+    const ok = !!msg.ok;
+    const text = String(msg.msg || (ok ? '完成' : '失败'));
+    const line = (ok ? '✅ ' : '❌ ') + afActCn(action) + '：' + text;
+    // 失败必进聊天流（含「这块地是 X 的，不能替他种」）；成功也进流，进村日志可回溯
+    if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', line);
+    // toast：失败一律提示；成功只在相关面板打开时提示，避免日常操作刷屏
+    const mktEl = document.getElementById('af-market-panel');
+    const farmEl = document.getElementById('af-farm-panel');
+    const mktOpen = !!(mktEl && mktEl.style.display === 'flex');
+    const farmOpen = !!(farmEl && farmEl.style.display === 'flex');
+    if (!ok || (isMkt && mktOpen) || (isFarm && farmOpen)) toast(text, ok ? 'ok' : 'err');
+    // 结算后刷新对应面板（金币/挂单/地块状态都变了）
+    if (isMkt && window.__AF_MKT_REFRESH__) window.__AF_MKT_REFRESH__();
+    if (window.__AF_FARM_REFRESH__) window.__AF_FARM_REFRESH__();
+  };
+
+  // ── 农田与物资面板 ────────────────────────────────────────────────────────
+  // 洒水器价格口径：server/src/market/shop.ts:84 杂货店（npc13）货架 [77,200] [78,500] [79,1200]
+  const AF_SPRINKLERS = [{ id: 77, price: 200 }, { id: 78, price: 500 }, { id: 79, price: 1200 }];
+  const AF_SPRINKLER_RANGE = { 1: '3×3', 2: '5×5', 3: '7×7' };
+  const AF_FARM_DIRS = [[-1, -1], [0, -1], [1, -1], [-1, 0], [0, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
+  const afFarm = { plots: [], plotMap: new Map(), sprinklers: [], summary: null, err: '', loadAt: 0, dx: 0, dy: 0, seed: 0 };
+
+  function afFarmCell() {
+    const me = afMyCell();
+    if (!me) return null;
+    return { gx: me.gx + afFarm.dx, gy: me.gy + afFarm.dy, mine: me };
+  }
+
+  function afFarmSeedList() {
+    // 可播种子：items.type=4（种子类）；优先展示背包里有的
+    const seeds = afItems.list.filter(it => it.type === 4);
+    const held = seeds.filter(it => (afHold(it.id) || 0) > 0);
+    return (held.length ? held : seeds);
+  }
+
+  function afFarmRender() {
+    const bd = document.getElementById('af-farm-bd');
+    if (!bd) return;
+    afTradeCss();
+    const s = afFarm.summary || {};
+    const me = afMyCell();
+    const cell = afFarmCell();
+    const plot = cell ? afFarm.plotMap.get(cell.gx + ',' + cell.gy) : null;
+    const cropPlot = plot && plot.cropId != null ? plot : null;   // cropId=null 是「犁过但没种」的地，不是作物
+    const steal = Number(s.stealable || 0);
+    let h = '';
+
+    // 总览 + 偷菜说明
+    h += '<div class="af-trade-card">' +
+      '<div style="font-size:11px">我的地 <b>' + (s.minePlots != null ? s.minePlots : '?') + '</b>　' +
+      '我的熟 <b class="af-trade-ok">' + (s.ripeMine != null ? s.ripeMine : '?') + '</b>　' +
+      '别人熟 <b>' + (s.ripeOthers != null ? s.ripeOthers : '?') + '</b>　' +
+      '可偷 <b class="af-trade-err">' + steal + '</b> 株</div>' +
+      '<div class="af-trade-fee" style="margin:6px 0 0">偷菜：<b>别人成熟</b>的作物也能收（单次最多 5 株），收完作物消失、归属不变；' +
+      '但<b>不能给别人种地</b> —— 播种只认「你自己犁过的地」，落在别人地里的播种会被服务端丢弃并回执。<br>' +
+      '生长按游戏日推进：<b>第 growDay/days 天</b>成熟，成熟后才能收获。</div>' +
+      (afFarm.err ? '<div class="af-trade-err" style="font-size:10px;margin-top:4px">' + escHtml(afFarm.err) + '</div>' : '') +
+      '</div>';
+
+    // 目标格选择（3×3 邻格；服务端要求「站在目标相邻格」）
+    h += '<div class="af-trade-hd">目标格（你周围）</div>';
+    if (!me) {
+      h += '<div class="af-trade-dim" style="font-size:11px">取不到你的位置 —— 进村后（或移动一步）再打开。</div>';
+    } else {
+      h += '<div class="af-trade-row" style="align-items:flex-start;gap:10px">' +
+        '<div class="af-trade-grid">' + AF_FARM_DIRS.map(d => {
+          const on = d[0] === afFarm.dx && d[1] === afFarm.dy;
+          const lbl = (d[0] === 0 && d[1] === 0) ? '·' : (d[1] < 0 ? '↑' : d[1] > 0 ? '↓' : '') + (d[0] < 0 ? '←' : d[0] > 0 ? '→' : '');
+          return '<span class="af-trade-btn ' + (on ? 'on me' : '') + '" data-fdx="' + d[0] + '" data-fdy="' + d[1] + '">' + (lbl || '·') + '</span>';
+        }).join('') + '</div>' +
+        '<div style="flex:1;font-size:11px;line-height:1.5">' +
+          '选中 <b>(' + (cell ? cell.gx : '?') + ',' + (cell ? cell.gy : '?') + ')</b>' +
+          (cropPlot
+            ? '<br>' + escHtml(cropPlot.cropName || nameOf(cropPlot.cropId)) +
+              ' · 第 <b>' + (cropPlot.growDay != null ? cropPlot.growDay : '?') + '/' + (cropPlot.days != null ? cropPlot.days : '?') + '</b> 天' +
+              (cropPlot.ripe ? ' <b class="af-trade-ok">已成熟</b>' : '') +
+              '<br><span class="af-trade-dim">主人：' + escHtml(cropPlot.ownerNick || afNickOf(cropPlot.owner)) + '</span>' +
+              (cropPlot.mine ? '' : (cropPlot.ripe ? ' <span class="af-trade-err">可偷</span>' : '')) +
+              (cropPlot.watered ? '' : ' <span class="af-trade-dim">· 没浇水</span>')
+            : '<br><span class="af-trade-dim">' + (plot
+                ? ('已犁过（主人：' + escHtml(plot.ownerNick || afNickOf(plot.owner)) + '）' + (plot.mine ? '，可播种' : '，你不能替他种'))
+                : '这块没作物（可犁地/播种）') + '</span>') +
+        '</div></div>';
+    }
+
+    // 农事按钮
+    h += '<div class="af-trade-row" style="margin-top:6px">' +
+      '<span class="af-trade-btn" data-act="till">犁地</span>' +
+      '<span class="af-trade-btn" data-act="water">浇水</span>' +
+      '<span class="af-trade-btn pri" data-act="harvest">收获/偷菜</span>' +
+      '</div>';
+    const seeds = afFarmSeedList();
+    if (!afFarm.seed && seeds.length) afFarm.seed = seeds[0].id;
+    h += '<div class="af-trade-row">' +
+      '<span class="af-trade-dim" style="font-size:11px">播种</span>' +
+      '<select id="af-farm-seed" class="af-trade-input" style="width:auto;max-width:150px">' +
+        (seeds.length ? seeds.map(it => '<option value="' + it.id + '"' + (it.id === afFarm.seed ? ' selected' : '') + '>' +
+          escHtml(it.name) + '（持有' + (afHold(it.id) == null ? '?' : afHold(it.id)) + '）</option>').join('')
+          : '<option value="">没有种子（先去杂货店买）</option>') +
+      '</select>' +
+      '<span class="af-trade-btn pri" data-act="plant">播种</span>' +
+      '</div>';
+
+    // 我的农田列表
+    h += '<div class="af-trade-hd">农田清单（我的 ' + afFarm.plots.filter(p => p.mine).length +
+      ' · 别人熟 ' + afFarm.plots.filter(p => !p.mine && p.ripe).length + ' · 全服 ' + afFarm.plots.length + '）</div>';
+    const minePlots = afFarm.plots.filter(p => p.mine && p.cropId != null);
+    const others = afFarm.plots.filter(p => !p.mine && p.ripe && p.cropId != null);
+    const emptyMine = afFarm.plots.filter(p => p.mine && p.cropId == null).length;
+    const list = minePlots.concat(others).slice(0, 12);
+    h += '<div class="af-trade-list">' + (list.length ? list.map(p => {
+      const can = p.mine;
+      return '<div class="af-trade-line" data-goto="' + p.x + ',' + p.y + '">' +
+        '<span class="nm">' + (p.ripe ? '🌾 ' : '🌱 ') + escHtml(p.cropName || nameOf(p.cropId)) +
+        ' <span class="af-trade-dim">(' + p.x + ',' + p.y + ') ' + (p.growDay != null ? p.growDay : '?') + '/' + (p.days != null ? p.days : '?') + '天' +
+        (p.watered ? ' · 已浇' : '') + (p.mine ? '' : ' · ' + escHtml(p.ownerNick || afNickOf(p.owner))) + '</span></span>' +
+        (p.ripe ? '<span class="af-trade-btn pri" data-harvest="' + p.x + ',' + p.y + '">' + (can ? '收' : '偷') + '</span>' : '') +
+        '</div>';
+    }).join('') + (emptyMine ? '<div class="af-trade-dim" style="font-size:10px">另有 ' + emptyMine + ' 块自己的空地待播种</div>' : '')
+      : '<span class="af-trade-dim">' + (afFarm.err ? escHtml(afFarm.err) : (emptyMine ? '有 ' + emptyMine + ' 块自己的空地待播种' : '还没有可显示的地块')) + '</span>') + '</div>';
+
+    // 洒水器
+    h += '<div class="af-trade-hd">洒水器（杂货店货架价）</div>';
+    h += '<div class="af-trade-row">' + AF_SPRINKLERS.map(sp =>
+      '<span class="af-trade-btn" data-buy="' + sp.id + '">' + escHtml(nameOf(sp.id)) + ' ' + sp.price + '币' +
+      '<span class="af-trade-dim"> 持有' + (afHold(sp.id) == null ? '?' : afHold(sp.id)) + '</span></span>').join('') + '</div>';
+    h += '<div class="af-trade-row"><span class="af-trade-btn" data-act="place-sprinkler">安装到选中格</span>' +
+      '<span class="af-trade-dim" style="font-size:10px">每天自动浇水 2 次；覆盖：初级 3×3 · 中级 5×5 · 高级 7×7</span></div>';
+    h += '<div class="af-trade-list">' + (afFarm.sprinklers.length
+      ? afFarm.sprinklers.map(sp => '<div class="af-trade-line"><span class="nm">💧 (' + sp.x + ',' + sp.y + ') 覆盖 ' +
+          (AF_SPRINKLER_RANGE[sp.range] || (sp.range + '×' + sp.range)) + ' <span class="af-trade-dim">' + escHtml(sp.ownerNick || afNickOf(sp.owner)) + '</span></span></div>').join('')
+      : '<span class="af-trade-dim">' + (afFarm.err ? '覆盖范围需要更新的服务端' : '村里还没有已登记的洒水器') + '</span>') + '</div>';
+
+    // 回炉
+    h += '<div class="af-trade-hd">打铁炉回炉</div>';
+    const woodPrice = (afItemOf(18) || {}).sellPrice || 2;
+    h += '<div class="af-trade-row">' +
+      '<span class="af-trade-dim" style="font-size:11px">木材 持有 ' + (afHold(18) == null ? '?' : afHold(18)) + '</span>' +
+      '<input id="af-farm-rec-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
+      '<span class="af-trade-btn" data-act="recycle">回炉</span>' +
+      '<span class="af-trade-dim" style="font-size:10px">约 ' + woodPrice + ' 金币/个（回收价低于订单簿卖方实收 90%）</span>' +
+      '</div>';
+
+    bd.innerHTML = h;
+    if (afActBlocked) {
+      const w = document.createElement('div');
+      w.className = 'af-trade-err';
+      w.style.cssText = 'font-size:10px;line-height:1.5;margin-top:8px';
+      w.textContent = '⚠ 当前服务端未开放玩家端 act：犁地/播种/浇水/收获/买卖都不会被执行（act 只在 Agent 通道）。请让 Agent 代做，或让房主升级服务端。';
+      bd.appendChild(w);
+    }
+    afFarmBind();
+  }
+
+  function afFarmBind() {
+    const bd = document.getElementById('af-farm-bd');
+    if (!bd) return;
+    bd.querySelectorAll('[data-fdx]').forEach(b => {
+      aOn(b, () => { afFarm.dx = Number(b.getAttribute('data-fdx')); afFarm.dy = Number(b.getAttribute('data-fdy')); afFarmRender(); });
+    });
+    bd.querySelectorAll('[data-goto]').forEach(b => {
+      aOn(b, () => {
+        const xy = String(b.getAttribute('data-goto')).split(',');
+        const me = afMyCell();
+        if (!me) return;
+        const dx = Number(xy[0]) - me.gx, dy = Number(xy[1]) - me.gy;
+        if (Math.abs(dx) > 1 || Math.abs(dy) > 1) { toast('这块地不在你相邻格，先走过去', 'err'); return; }
+        afFarm.dx = dx; afFarm.dy = dy;
+        afFarmRender();
+      });
+    });
+    bd.querySelectorAll('[data-harvest]').forEach(b => {
+      aOn(b, () => {
+        const xy = String(b.getAttribute('data-harvest')).split(',');
+        afSendAct('harvest', afCellPx(Number(xy[0]), Number(xy[1])));
+      });
+    });
+    bd.querySelectorAll('[data-act]').forEach(b => {
+      aOn(b, () => afFarmDo(b.getAttribute('data-act')));
+    });
+    bd.querySelectorAll('[data-buy]').forEach(b => {
+      aOn(b, () => afSendAct('buy', { itemId: Number(b.getAttribute('data-buy')), count: 1 }));
+    });
+    const seedSel = document.getElementById('af-farm-seed');
+    if (seedSel) seedSel.addEventListener('change', (e) => { afFarm.seed = Number(e.target.value) || 0; });
+  }
+
+  function afFarmDo(kind) {
+    const cell = afFarmCell();
+    if (!cell) { toast('取不到你的位置，先移动一步', 'err'); return; }
+    const px = afCellPx(cell.gx, cell.gy);
+    if (kind === 'till') { afSendAct('till', px); return; }
+    if (kind === 'water') { afSendAct('water', px); return; }
+    if (kind === 'harvest') { afSendAct('harvest', px); return; }
+    if (kind === 'plant') {
+      const seed = afFarm.seed || Number((document.getElementById('af-farm-seed') || {}).value);
+      if (!seed) { toast('先选一种种子', 'err'); return; }
+      afSendAct('plant', Object.assign({ itemId: seed }, px));
+      return;
+    }
+    if (kind === 'place-sprinkler') {
+      const held = AF_SPRINKLERS.filter(sp => (afHold(sp.id) || 0) > 0);
+      if (!held.length) { toast('背包里没有洒水器，先买一个', 'err'); return; }
+      afSendAct('place', Object.assign({ itemId: held[0].id }, px));
+      return;
+    }
+    if (kind === 'recycle') {
+      const q = Number((document.getElementById('af-farm-rec-qty') || {}).value);
+      if (!Number.isInteger(q) || q <= 0) { toast('回炉数量需为正整数', 'err'); return; }
+      const have = afHold(18);
+      if (have != null && have < q) { toast('木材不足：持有 ' + have + '，要回炉 ' + q, 'err'); return; }
+      afSendAct('recycle', { itemId: 18, qty: q });
+      return;
+    }
+  }
+
+  async function afFarmLoad() {
+    const bd = document.getElementById('af-farm-bd');
+    if (!bd) return;
+    if (!bd.querySelector('[data-fdx]')) bd.innerHTML = '<span class="af-trade-dim">加载中…</span>';
+    const panel = document.getElementById('af-farm-panel');
+    afLoadItems().then(() => { if (panel && panel.style.display === 'flex') afFarmRender(); });
+    const r = await afFetchJson('/af/farm');
+    if (!r.ok || !r.json) {
+      afFarm.err = afDegradeText(r);
+      afFarm.plots = []; afFarm.plotMap = new Map(); afFarm.sprinklers = []; afFarm.summary = null;
+      afFarmRender();
+      return;
+    }
+    afFarm.err = r.json.truncated ? '地块过多，只显示最近 500 条' : '';
+    afFarm.plots = Array.isArray(r.json.plots) ? r.json.plots : [];
+    afFarm.plotMap = new Map(afFarm.plots.map(p => [p.x + ',' + p.y, p]));
+    afFarm.sprinklers = Array.isArray(r.json.sprinklers) ? r.json.sprinklers : [];
+    afFarm.summary = r.json.summary || null;
+    afFarm.loadAt = Date.now();
+    afFarmRender();
+  }
+
+  function injectAfTradeUI() {
+    if (document.getElementById('af-farm-panel')) return;
+    afTradeCss();
+    // 入口按钮：右侧栈 462px（设置）之下续排，避免与既有 18 个入口争位
+    const btn = document.createElement('div');
+    btn.id = 'af-farm-btn';
+    btn.textContent = '🌾 农田';
+    btn.title = '农田/偷菜/洒水器/回炉（农业与物资）';
+    btn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:99990;cursor:pointer;' +
+      'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:6px;' +
+      'padding:5px 10px;font:13px var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all 0.15s ease';
+    document.body.appendChild(btn);
+
+    const panel = document.createElement('div');
+    panel.id = 'af-farm-panel';
+    panel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:100001;width:400px;max-width:94vw;display:none;flex-direction:column;' +
+      'background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);' +
+      'border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);' +
+      'box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+    panel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)">' +
+      '<b style="color:var(--af-c-gold)">农田与物资</b>' +
+      '<span style="font-size:10px;color:var(--af-c-text-dim)">偷菜允许 · 替人种地不允许</span>' +
+      '<span id="af-farm-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
+      '<div id="af-farm-bd" style="padding:12px;line-height:1.65;max-height:72vh;overflow-y:auto"></div>';
+    document.body.appendChild(panel);
+    window.__AF_FARM_REFRESH__ = () => { if (panel.style.display === 'flex') afFarmLoad(); };
+    // 入口角标：可偷 N 株（不打开面板也能看见）。90s 轻轮询 + 回到前台补一次。
+    function afFarmBadge() {
+      const host = document.getElementById('af-farm-btn');
+      if (!host) return;
+      const steal = Number((afFarm.summary || {}).stealable || 0);
+      let b = document.getElementById('af-farm-steal-dot');
+      if (steal > 0) {
+        if (!b) {
+          b = document.createElement('span');
+          b.id = 'af-farm-steal-dot';
+          b.className = 'af-trade-badge';
+          b.style.cssText = 'position:absolute;top:-6px;right:-6px;margin:0';
+          host.appendChild(b);
+        }
+        b.style.display = '';
+        b.textContent = steal > 99 ? '99+' : String(steal);
+      } else if (b) { b.textContent = ''; b.style.display = 'none'; }
+    }
+    async function afFarmSummaryPoll() {
+      if (document.hidden) return;
+      const r = await afFetchJson('/af/farm');
+      if (r.ok && r.json) { afFarm.summary = r.json.summary || null; afFarmBadge(); }
+    }
+    if (btn.style) btn.style.position = 'fixed';   // 角标 absolute 定位的参照系
+    // 注意：本函数在 tryAutoLogin 期间被调用，而 afFarm 数组声明在文件更下方（TDZ）——
+    // 首帧读取必须让出到下一个 tick，否则 InjectError: Cannot access 'afFarm' before initialization。
+    setTimeout(afFarmBadge, 0);
+    setTimeout(afFarmSummaryPoll, 4000);
+    setInterval(afFarmSummaryPoll, 90000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) afFarmSummaryPoll(); });
+    aOn(btn, () => {
+      if (panel.style.display === 'flex') { panel.style.display = 'none'; return; }
+      panel.style.display = 'flex';
+      afFarmLoad();
+    });
+    aOn(document.getElementById('af-farm-x'), () => { panel.style.display = 'none'; });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.style.display === 'flex') panel.style.display = 'none'; });
+  }
+
+  // 进村后注入（依赖 AFUNI/aOn 与账号态；与其它面板同一时机：startNetwork）
 
   // ---------- U6/U7/U9 + 五件套（帮助/设置）：紧凑入口按钮 + 小浮层（open-work.md §五） ----------
   // 服务端有家底、玩家零入口的五处 UI；右侧栈式按钮（与整列统一 32px 节距：agent@46/diary@78/card@110/中断恢复行@142/
