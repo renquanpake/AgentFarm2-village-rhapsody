@@ -30,7 +30,7 @@ export const PLAYER_KEYS = new Set(['playerData', 'knapData', 'taskData', 'attri
 export const GLOBAL_KEYS = new Set([
   'audioData', 'gameData', 'afSpawnCount', 'afCoordMigrated', 'afPlantBucketVillage', 'afStrayBucketRepaired',
   'afDayAnchor', 'afLastGameDay', 'afLastStorm', 'afSaveVersion', 'afPlayerIdx', 'afCardAssign',
-  'afPersonaDrift',
+  'afPersonaDrift', 'afOwnerBackfilled',
 ]);
 
 const SEED_PLAYER_UID = '100001';
@@ -242,6 +242,55 @@ export class WorldState {
     this.globals.set(PLANT_BUCKET_KEY, { val: 1 });
     this.persist();
     log.write('info', 'state', `[migrate] 玩家作物桶归位 VILLAGE_MAP：${moved} 株`);
+  }
+
+  /**
+   * 归属回填：老存档里的植株/田块没有 `owner`，导致两条规则失效 ——
+   *   - 「不能给别人种地」判不出来（田块无主 = 谁都能种）
+   *   - 风暴保险不赔（calendar.ts 里 `if (v.owner)` 恒为假）
+   *
+   * 用存档里已有的关联关系反推，两趟收敛：
+   *   趟 1：田块无主、但上面那株作物有主 -> 田块归该主
+   *   趟 2：植株无主、但它站的地有主       -> 植株归该主
+   * 推断不出来（既无主又无关联）的一律保持无主 —— 不瞎猜，宁可留公共地。
+   * 幂等（afOwnerBackfilled 标志），可重复调用。
+   */
+  backfillOwner(): void {
+    type P = { uId: number; x: number; y: number; owner?: string };
+    type L = { x: number; y: number; plantUID?: number; owner?: string };
+    const pd = this.world.get('plantData') as { datas?: Array<{ sceneType: number; plants?: P[] }> } | undefined;
+    const fd = this.world.get('farmData') as { plotDatas?: Array<{ sceneType: number; plots?: L[] }> } | undefined;
+    const plants: P[] = [];
+    for (const sc of pd?.datas ?? []) for (const p of sc?.plants ?? []) if (p && typeof p === 'object') plants.push(p);
+    const plots: L[] = [];
+    for (const sc of fd?.plotDatas ?? []) for (const pl of sc?.plots ?? []) if (pl && typeof pl === 'object') plots.push(pl);
+    if (!plants.length && !plots.length) return;
+
+    const byUid = new Map<number, P>();
+    for (const p of plants) if (Number.isFinite(p.uId)) byUid.set(p.uId, p);
+
+    let plotsFixed = 0;
+    for (const pl of plots) {
+      if (pl.owner) continue;
+      const plant = pl.plantUID ? byUid.get(pl.plantUID) : undefined;
+      const owner = String(plant?.owner ?? '');
+      if (owner) { pl.owner = owner; plotsFixed++; }
+    }
+
+    const plotOwnerAt = new Map<string, string>();
+    for (const pl of plots) {
+      const owner = String(pl.owner ?? '');
+      if (owner) plotOwnerAt.set(`${pl.x},${pl.y}`, owner);
+    }
+    let plantsFixed = 0;
+    for (const p of plants) {
+      if (p.owner) continue;
+      const owner = plotOwnerAt.get(`${p.x},${p.y}`);
+      if (owner) { p.owner = owner; plantsFixed++; }
+    }
+
+    if (plotsFixed || plantsFixed) this.persist();
+    log.write('info', 'state', `[migrate] 归属回填：田块 ${plotsFixed} 块 / 植株 ${plantsFixed} 株`);
   }
 
   /**

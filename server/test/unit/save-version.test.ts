@@ -33,10 +33,10 @@ describe('迁移注册表', () => {
     expect(MIGRATIONS[MIGRATIONS.length - 1].to).toBe(SAVE_VERSION);
   });
 
-  it('v1 老档补齐：三条迁移按序应用并写版本号', () => {
+  it('v1 老档补齐：四条迁移按序应用并写版本号', () => {
     const s = oldSave(1);
     const r = runMigrations(s, 1, () => {});
-    expect(r.applied).toEqual(['coord-shift', 'plant-bucket-village', 'stray-bucket-repair']);
+    expect(r.applied).toEqual(['coord-shift', 'plant-bucket-village', 'stray-bucket-repair', 'owner-backfill']);
     expect(saveVersionOf(s)).toBe(SAVE_VERSION);
     expect((s.globals.get(SAVE_VERSION_KEY) as { val: number }).val).toBe(SAVE_VERSION);
   });
@@ -49,10 +49,16 @@ describe('迁移注册表', () => {
     expect(again.skipped.length).toBeGreaterThanOrEqual(3);
   });
 
-  it('版本区间外的迁移跳过（v4 档只补幽灵桶）', () => {
+  it('版本区间外的迁移跳过（v4 档只补幽灵桶 + 归属回填）', () => {
     const s = oldSave(4);
     const r = runMigrations(s, 4, () => {});
-    expect(r.applied).toEqual(['stray-bucket-repair']);
+    expect(r.applied).toEqual(['stray-bucket-repair', 'owner-backfill']);
+  });
+
+  it('v5 档只补归属回填', () => {
+    const s = oldSave(5);
+    const r = runMigrations(s, 5, () => {});
+    expect(r.applied).toEqual(['owner-backfill']);
   });
 
   it('迁移真的修数据：幽灵桶数据归位', () => {
@@ -77,7 +83,7 @@ describe('迁移注册表', () => {
   });
 
   it('迁移计划只列待补项', () => {
-    expect(migrationPlan(1).filter(m => m.needed).map(m => m.id)).toEqual(['coord-shift', 'plant-bucket-village', 'stray-bucket-repair']);
+    expect(migrationPlan(1).filter(m => m.needed).map(m => m.id)).toEqual(['coord-shift', 'plant-bucket-village', 'stray-bucket-repair', 'owner-backfill']);
     expect(migrationPlan(SAVE_VERSION).filter(m => m.needed)).toEqual([]);
   });
 });

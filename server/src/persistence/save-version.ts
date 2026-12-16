@@ -15,7 +15,7 @@
 // 并在 tools/migration-rehearse.mjs 的用例里覆盖它 —— 门11/门12 之外的第三道人工确认。
 import type { WorldState } from './state.ts';
 
-export const SAVE_VERSION = 5;
+export const SAVE_VERSION = 6;
 
 /** 版本记录在 globals 的键（玩家与运维都能在存档里直接看到） */
 export const SAVE_VERSION_KEY = 'afSaveVersion';
@@ -50,6 +50,12 @@ export const MIGRATIONS: MigrationDef[] = [
     from: 4, to: 5, flag: 'afStrayBucketRepaired',
     describe: '幽灵桶修复：未注册 world/global 键曾落进 uid="" 玩家桶，每次重启丢失',
     run: (s) => s.repairStrayBuckets(),
+  },
+  {
+    id: 'owner-backfill',
+    from: 5, to: 6, flag: 'afOwnerBackfilled',
+    describe: '归属回填：老植株/老田块无 owner，导致「不能给别人种地」失效且风暴保险不赔',
+    run: (s) => s.backfillOwner(),
   },
 ];
 
