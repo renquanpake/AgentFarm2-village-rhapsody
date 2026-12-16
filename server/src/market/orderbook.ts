@@ -155,7 +155,11 @@ export class OrderBook {
     const spread = Math.max(opts.spread ?? 0.05, MM_MIN_SPREAD);
     const maxQty = Math.min(opts.maxQtyPerSide ?? MM_MAX_QTY, MM_MAX_QTY);
     const bid = Math.max(1, Math.round(base * (1 - spread)));
-    const ask = Math.max(1, Math.round(base * (1 + spread)));
+    let ask = Math.max(1, Math.round(base * (1 + spread)));
+    // 价差下限保护：base 很小时 round 会让买卖同价（base∈[1..9] 且 spread=0.05 时 bid==ask），
+    // 冷启动第一笔就自成交、把双边流动性一次吃光并留下 mm↔mm 幽灵成交，该物品此后永无做市盘。
+    // shadow.ts:80 的镜像实现早就有这行护栏（if (ask <= bid) ask = bid + 1），实盘路径漏了。
+    if (ask <= bid) ask = bid + 1;
     const b = this.place('buy', bid, maxQty, 'mm', now);
     const a = this.place('sell', ask, maxQty, 'mm', now);
     // 买价 < 卖价，做市双边不会自成交；落簿订单号即 place 返回的 orderId

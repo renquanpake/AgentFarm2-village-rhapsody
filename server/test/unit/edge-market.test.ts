@@ -78,7 +78,7 @@ const feeEvents = (h: H) => h.log.since(0).filter(e => e.type === 'trade.fee').l
 describe('做市冷启动：低基价物品双边报价同价 -> 自成交把双边流动性吃光', () => {
   // orderbook.seedMarketMaker: bid=round(base*0.95), ask=round(base*1.05)，
   // base<=9 时两者相等（1..9 全部撞档），注释声称「买价 < 卖价，做市双边不会自成交」不成立。
-  it.fails('木材(18) 基价 6：冷启动后买卖盘全空，还留一笔幽灵成交', () => {
+  it('木材(18) 基价 6：冷启动后买卖盘全空，还留一笔幽灵成交', () => {
     const h = harness();
     expect(h.market.basePrice(18)).toBe(6); // data/economy-tables.json basePrice["18"]=6
     const v = h.market.marketView(18);
@@ -88,7 +88,7 @@ describe('做市冷启动：低基价物品双边报价同价 -> 自成交把双
     h.db.close();
   });
 
-  it.fails('牧草(16) 基价 4 / 绒毛草(15) 基价 8：同样冷启动即空簿', () => {
+  it('牧草(16) 基价 4 / 绒毛草(15) 基价 8：同样冷启动即空簿', () => {
     const h = harness();
     for (const id of [16, 15]) {
       const v = h.market.marketView(id);
@@ -98,7 +98,7 @@ describe('做市冷启动：低基价物品双边报价同价 -> 自成交把双
     h.db.close();
   });
 
-  it.fails('幽灵成交后不再补挂（recentFills 非空挡住 ensureMaker）-> 该物品永无做市盘', () => {
+  it('幽灵成交后不再补挂（recentFills 非空挡住 ensureMaker）-> 该物品永无做市盘', () => {
     const h = harness();
     h.market.marketView(18); // 冷启动一次
     const again = h.market.marketView(18); // 再来一次（玩家 book 查询）
@@ -110,7 +110,7 @@ describe('做市冷启动：低基价物品双边报价同价 -> 自成交把双
 
 // ---------------------------------------------------------------- 撤单越权
 describe('撤单越权：cancel 不校验 owner，等于允许任何人取走别人的预留', () => {
-  it.fails('他人撤我的买单 -> 预留现金进了对方钱包', () => {
+  it('他人撤我的买单 -> 预留现金进了对方钱包', () => {
     const h = harness();
     give(h, 'u1', 1, 20000);
     const px = h.market.basePrice(12);
@@ -119,13 +119,14 @@ describe('撤单越权：cancel 不校验 owner，等于允许任何人取走别
     expect(r.resting).toBe(10);
     expect(coins(h, 'u1')).toBe(20000 - px * 10); // 已预留
 
+    give(h, 'u2', 1, 0); // 让 u2 有玩家档，避免取值时抛异常掩盖断言
     const c = h.market.cancel('u2', 12, r.orderId!); // u2 不是挂单人
     expect({ ok: c.ok, u2: coins(h, 'u2'), u1: coins(h, 'u1') })
       .toEqual({ ok: false, u2: 0, u1: 20000 - px * 10 });
     h.db.close();
   });
 
-  it.fails('他人撤我的卖单 -> 预留物品进了对方背包', () => {
+  it('他人撤我的卖单 -> 预留物品进了对方背包', () => {
     const h = harness();
     give(h, 'u1', 12, 5);
     const px = h.market.basePrice(12) * 3; // 高价挂卖，不穿越做市买盘
@@ -133,6 +134,7 @@ describe('撤单越权：cancel 不校验 owner，等于允许任何人取走别
     expect(r.ok).toBe(true);
     expect(itemNum(h, 'u1', 12)).toBe(2);
 
+    give(h, 'u2', 1, 0);
     const c = h.market.cancel('u2', 12, r.orderId!);
     expect({ ok: c.ok, u2: itemNum(h, 'u2', 12), u1: itemNum(h, 'u1', 12) })
       .toEqual({ ok: false, u2: 0, u1: 2 });
@@ -142,7 +144,7 @@ describe('撤单越权：cancel 不校验 owner，等于允许任何人取走别
 
 // ---------------------------------------------------------------- 数量/金额护栏
 describe('挂单参数护栏', () => {
-  it.fails('非整数 qty/price 被接受 -> 半件物品、分数金币', () => {
+  it('非整数 qty/price 被接受 -> 半件物品、分数金币', () => {
     const h = harness();
     give(h, 'u1', 1, 1000);
     const r1 = h.market.place('u1', 12, 'buy', 10, 0.5);
@@ -153,7 +155,7 @@ describe('挂单参数护栏', () => {
     h.db.close();
   });
 
-  it.fails('不存在的物品 id 也能挂牌成交 -> 凭空铸造物品', () => {
+  it('不存在的物品 id 也能挂牌成交 -> 凭空铸造物品', () => {
     const h = harness();
     give(h, 'u1', 1, 10000);
     const r = h.market.place('u1', 9999, 'buy', 100, 1); // 9999 不在 items.json
@@ -298,7 +300,7 @@ describe('幂等与守恒', () => {
 
 // ---------------------------------------------------------------- doBuy
 describe('NPC 商店 doBuy 入参', () => {
-  it.fails('count=NaN：钱包被写成 NaN（金币永久损坏）', () => {
+  it('count=NaN：钱包被写成 NaN（金币永久损坏）', () => {
     const h = harness();
     give(h, 'u1', 1, 1000);
     const r = doBuy(h.state, h.tables, 'u1', 18, Number.NaN, shopTable(h.tables));
@@ -307,7 +309,7 @@ describe('NPC 商店 doBuy 入参', () => {
     h.db.close();
   });
 
-  it.fails('count 为负数：金币凭空增加、背包出现负库存', () => {
+  it('count 为负数：金币凭空增加、背包出现负库存', () => {
     const h = harness();
     give(h, 'u1', 1, 100);
     const r = doBuy(h.state, h.tables, 'u1', 18, -10, shopTable(h.tables));
@@ -317,7 +319,7 @@ describe('NPC 商店 doBuy 入参', () => {
     h.db.close();
   });
 
-  it.fails('count 非整数：半件物品 + 分数金币（现有实现允许）', () => {
+  it('count 非整数：半件物品 + 分数金币（现有实现允许）', () => {
     const h = harness();
     give(h, 'u1', 1, 1000);
     const before = coins(h, 'u1');

@@ -91,6 +91,10 @@ export interface BuyResult { ok: boolean; msg?: string; bought?: { id: number; n
 
 /** 购买（价目优先取 shopTable；缺项走 N10 口径 NPC 基准价 = items.sell_price x 2，种子类打折） */
 export function doBuy(state: WorldState, tables: Tables, uid: string, itemId: number, count: number, shop: Record<number, Array<[number, number]>>): BuyResult {
+  // 数量必须是正整数：此前只靠调用方 Math.max(1,·)，而 Math.max(1, NaN) = NaN，
+  // 于是 total=NaN、`coins < NaN` 为 false，金币直接被写成 NaN（永久损坏且传染
+  // 货币总量/通胀报告）；直接调 doBuy(-10) 则凭空生钱并产生负库存。
+  if (!Number.isInteger(count) || count <= 0) return { ok: false, msg: '数量必须是正整数' };
   const it = tables.items.find(x => x.id === itemId);
   if (!it) return { ok: false, msg: '没有这个物品' };
   let shopPrice: number | null = null;

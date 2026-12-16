@@ -121,7 +121,14 @@ export class MarketService {
 
   /** 挂单（预留 -> 撮合 -> 结算过户 -> 落库/事件） */
   place(uid: string, item: number, side: Side, price: number, qty: number): PlaceResult {
-    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(qty) || qty <= 0) return { ok: false, msg: 'price/qty 需为正数' };
+    // 整数校验：金币不可分、物品不可半件。此前只判 isFinite/正负，price=10.5 会扣出
+    // 952.5 这种分数余额，qty=0.5 会发出半件货，写进 market_orders（INTEGER 列）后无法回收。
+    if (!Number.isFinite(price) || price <= 0 || !Number.isInteger(price)) return { ok: false, msg: 'price 需为正整数' };
+    if (!Number.isFinite(qty) || qty <= 0 || !Number.isInteger(qty)) return { ok: false, msg: 'qty 需为正整数' };
+    // 物品必须真实存在：此前不查表，place(item:9999) 能成交并让背包凭空多出 9999 号物品。
+    // 注意：原件表可能尚未加载（单测/headless 用空 Tables），此时不过判。
+    const knownItems = this.app.tables.items;
+    if (knownItems.length && !knownItems.some(x => x.id === item)) return { ok: false, msg: `没有这个物品（id=${item}）` };
     this.ensureMaker(item);
     const b = this.bookOf(item);
     if (b.isBroken()) return { ok: false, msg: '该订单簿熔断中（交易异常），暂停撮合' };
@@ -194,9 +201,12 @@ export class MarketService {
 
   /** 撤单（退还预留） */
   cancel(uid: string, item: number, orderId: number): CancelResult {
+    // 归属校验：此前只按 orderId 就撤单并退还预留，任何人拿到别人的 orderId 就能把对方
+    // 挂单里预留的现金/物品提进自己钱包。注：mm 的挂单不对外暴露，仍允许内部撤销。
+    const row = this.orderRow(orderId);
+    if (row && row.owner !== uid && uid !== 'mm') return { ok: false, msg: '无权撤销他人挂单' };
     const b = this.bookOf(item);
     if (!b.cancel(orderId)) return { ok: false, msg: '订单不存在或已全部成交' };
-    const row = this.orderRow(orderId);
     // B4 影子：镜像撤单
     if (row) this.shadow?.mirrorCancel(uid, item, row.side as Side, row.price);
     if (uid !== 'mm' && row) {
@@ -271,8 +281,8 @@ export class MarketService {
     ).run(o.id, item, o.side, o.price, o.qty, o.owner, status, o.ts);
   }
 
-  private orderRow(orderId: number): { side: string; price: number; qty: number } | null {
-    const row = this.app.db.prepare('SELECT side, price, qty FROM market_orders WHERE id = ?').get(orderId) as { side: string; price: number; qty: number } | undefined;
+  private orderRow(orderId: number): { side: string; price: number; qty: number; owner: string } | null {
+    const row = this.app.db.prepare('SELECT side, price, qty, owner FROM market_orders WHERE id = ?').get(orderId) as { side: string; price: number; qty: number; owner: string } | undefined;
     return row ?? null;
   }
 
