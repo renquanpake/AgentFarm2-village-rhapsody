@@ -643,39 +643,43 @@ describe('存档键路由与原型链', () => {
     expect((Object.prototype as unknown as Record<string, unknown>).polluted).toBeUndefined();
   });
 
-  it('㉛【BUG】世界桶白名单缺口：客户端 save 可整体覆写 plantData / agentLogData（跨账号）', () => {
+  it('㉛ 服务端专属世界桶拒写（已修复：agentLogData / metricData / afSeasonEventFired / afFestivalContest）', () => {
     const G = M.guard;
-    // 玩家存档回推的键：<name>_<uid>
-    for (const k of ['plantData_100001', 'farmData_100001', 'agentLogData_100001', 'npcData_u1', 'shopData_77']) {
+    // 纯服务端事实源：客户端 save 必须拒写
+    for (const k of ['agentLogData_100001', 'metricData_100001', 'afSeasonEventFired_100001', 'afFestivalContest_100001']) {
       const [bucket, name] = M.state.bucketOf(k);
       expect(bucket).toBe('world');
-      const v = G.guardSaveKey(name, bucket, { datas: [], ops: {} }, { datas: [{ keep: 1 }], ops: { other: [{ ts: 1 }] } });
-      expect(v.allow, `${name} 属于全服共享桶，却被客户端直写放行`).toBe(true);
+      const v = G.guardSaveKey(name, bucket, { datas: [], ops: {} }, { datas: [{ keep: 1 }] });
+      expect(v.allow, `${name} 属服务端专属世界桶，客户端不得写`).toBe(false);
+      expect(v.reason).toBe('server-owned-world');
     }
-    // 对照：已登记为“服务端专属”的世界桶会被拒
+    // 对照：已登记为“服务端专属”的旧集合仍被拒
     expect(G.guardSaveKey('socialData', 'world', {}, []).allow).toBe(false);
     expect(G.guardSaveKey('claimsData', 'world', {}, []).allow).toBe(false);
   });
 
-  it('㉛b【BUG】端到端：一次 save 就覆写全服 plantData（跨账号破坏他人作物）', () => {
-    const h = makeHarness();
-    h.state.world.set('plantData', { datas: [{ sceneType: 2, plants: [{ x: 1, y: 1, uId: 12345, growDay: 9 }] }] });
+  it('㉛b 端到端：一次 save 无法覆写服务端专属世界桶（agentLogData）', async () => {
+    const h = makeHarness({ log: { snapshot: () => ({ entries: [], memory: {}, logRing: 0 }), write: () => {}, since: () => [], append: () => {} } });
+    h.state.world.set('agentLogData', { datas: [{ uid: 'victim', line: '他在种地' }] });
     const ws = new MockWS();
     gameConn(h, ws);
     ws.emitMsg({ t: 'join', uid: 'g555001', nick: 'saboteur' });
-    ws.emitMsg({ t: 'save', kv: [['plantData_g555001', JSON.stringify({ datas: [] })]] });
-    const after = h.state.world.get('plantData') as { datas: unknown[] };
-    expect(after.datas, '他人作物被整桶清空').toEqual([]);
+    ws.emitMsg({ t: 'save', kv: [['agentLogData_g555001', JSON.stringify({ datas: [] })]] });
+    const after = h.state.world.get('agentLogData') as { datas: unknown[] };
+    expect(after.datas, '全服 Agent 行为流水不得被客户端清空').toEqual([{ uid: 'victim', line: '他在种地' }]);
   });
 
-  it('㉜【BUG】全局桶可被客户端改名：afCardAssign / afPlayerIdx 直写放行（改他人人设卡与宅基地序号）', () => {
+  it('㉜ 服务端权威全局键拒写（已修复：afCardAssign / afPlayerIdx / afSpawnCount / afSaveVersion 等）', () => {
     const G = M.guard;
-    for (const k of ['afCardAssign', 'afPlayerIdx', 'afSpawnCount', 'afSaveVersion']) {
+    for (const k of ['afCardAssign', 'afPlayerIdx', 'afSpawnCount', 'afSaveVersion', 'afLastGameDay', 'afDayAnchor', 'afPersonaDrift']) {
       const [bucket, name] = M.state.bucketOf(k);
       expect(bucket).toBe('global');
       const v = G.guardSaveKey(name, bucket, { val: { victim: 99 } }, { val: {} });
-      expect(v.allow, `${name} 是服务端权威全局态，却被客户端放行`).toBe(true);
+      expect(v.allow, `${name} 是服务端权威全局态，客户端不得写`).toBe(false);
     }
+    // 对照：原版客户端的本地设置仍可写
+    expect(G.guardSaveKey('audioData', 'global', { vol: 0.5 }, {}).allow).toBe(true);
+    expect(G.guardSaveKey('gameData', 'global', { version: 1 }, {}).allow).toBe(true);
   });
 });
 

@@ -21,6 +21,10 @@ export const WORLD_KEYS = new Set([
   'socialData', 'livestockData', 'sprinklerData', 'claimsData', 'leaseData', 'delegatedData', 'noticeData',
   'fitnessData', 'staminaData', 'facilityData', 'afStalls', 'gossipData',
   'metricData', 'afSeasonEventFired', 'agentLogData',
+  // 2026-12-16 审计补登：festival.ts 把赛事分数写进 world 桶，但键名常量叫 BUCKET 而非 *_KEY，
+  // tools/save-key-audit.mjs 的 RE_KEY_CONST 扫不到它，因此一直未登记。未登记的后果是
+  // bucketOf() 把它判成玩家私有键 → uid='' 幽灵桶 → importSave 写日志丢弃 → 重启丢赛事分数。
+  'afFestivalContest',
 ]);
 export const PLAYER_KEYS = new Set(['playerData', 'knapData', 'taskData', 'attributeData', 'settingData', 'buffData', 'achvData', 'storage', 'afTasks', 'afOnboarding', 'afAgentMail', 'afAgentAsk', 'afTutorial']);
 export const GLOBAL_KEYS = new Set([

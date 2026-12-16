@@ -154,15 +154,15 @@ describe('作物生长：雪天/洒水器的时间修正', () => {
     h.db.close();
   });
 
-  it.fails('同一株被两台洒水器覆盖时，单次调用按台数重复结算（+2 天）', () => {
+  it('同一株被两台洒水器覆盖时只结算一次（已修复：按植株去重）', () => {
     const g = 1000;
     const h = harness(g);
     // 两台不同格子的洒水器（place 只挡同格重复，ws.ts:1617）覆盖面重叠到同一株
     h.state.world.set('sprinklerData', [{ x: 5, y: 5, level: 1 }, { x: 6, y: 5, level: 1 }]);
     crop(h.state, { uId: 1, plantId: 2, x: 5, y: 5, sownAt: Date.now() });
     const r = sprinklerAutoWater(h.state, h.tables);
-    expect(r.watered).toBe(1); // 明细里同一株只该记一次
-    expect(worldPlants(h.state)[0].growDay).toBeLessThanOrEqual(1); // 实际 2（farm.ts:118-131 双重循环无去重）
+    expect(r.watered).toBe(1); // 明细里同一株只记一次
+    expect(worldPlants(h.state)[0].growDay).toBe(1); // 两台重叠覆盖也只推进 1 天，不是 2
     h.db.close();
   });
 
@@ -300,17 +300,18 @@ describe('季节事件线：季内日序号与去重', () => {
 
 // ---------------------------------------------------------------- 节日集市
 describe('节日集市：赛事状态与结算', () => {
-  it.fails('afFestivalContest 未登记世界桶：落盘/回读即丢失（重启丢赛事分数）', () => {
+    it('afFestivalContest 已登记世界桶：落盘/回读不变（重启不再丢赛事分数）', () => {
     const h = harness(1000);
     h.state.globals.set('afDayAnchor', { val: 0 });
     recordFestivalScore(h.app, 'u1', 10, 'decor', 9 * 1000); // day 9 = 春花会（装饰赛）
     expect(h.state.world.get('afFestivalContest')).toBeTruthy();
+    // 根因已修：WORLD_KEYS 补登 afFestivalContest（festival.ts:52 用 const BUCKET = … 绕过审计门）
+    expect(bucketOf('afFestivalContest')[0]).toBe('world');
     h.state.persist();
-    // 重启：importSave 走 bucketOf，未注册即打日志丢弃
-    const reloaded = new WorldState({ ...h.opts, savesDir: h.opts.savesDir });
-    expect(reloaded.world.get('afFestivalContest')).toBeTruthy(); // 实际 undefined -> 重启后无人能拿冠军奖
-    // 根因：WORLD_KEYS 缺 afFestivalContest（festival.ts:52 用 const BUCKET = ... 绕过审计门 save-keys.ts:42）
-    expect(bucketOf('afFestivalContest')[0]).toBe('world'); // 实际 'player'
+    // 重启读盘。注意：harness 首建用 init:false（不碰文件），重载必须显式 init:true，
+    // 否则构造器直接 return，world 恒为空 —— 那是测试自身的假阳性。
+    const reloaded = new WorldState({ ...h.opts, savesDir: h.opts.savesDir, init: true });
+    expect(reloaded.world.get('afFestivalContest'), '重启后赛事分数必须还在').toBeTruthy();
     h.db.close();
   });
 

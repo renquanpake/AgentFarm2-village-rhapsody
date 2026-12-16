@@ -225,7 +225,7 @@ describe('C. save-guard 拦截边界', () => {
   beforeEach(() => { resetSaveGuardStats(); resetPosCache(); });
   afterEach(() => { resetPosCache(); });
 
-  it.fails('C1 客户端 save 可直写全局权威键（afSaveVersion/afCoordMigrated/afSpawnCount/afPlayerIdx）', () => {
+  it('C1 客户端 save 不得直写全局权威键（afSaveVersion/afCoordMigrated/afSpawnCount/afPlayerIdx）', () => {
     // save-guard.ts:159-162 只判 `GLOBAL_KEYS.has(name)`；而这些「服务端记账」键本身就在
     // GLOBAL_KEYS 里（state.ts:26-30），于是整条 save 白名单对全局桶失效。
     // 后果：改 afSaveVersion/afCoordMigrated 即可让下次启动重放迁移（见 B5）→ 世界坐标二次位移。
@@ -235,7 +235,7 @@ describe('C. save-guard 拦截边界', () => {
     expect(allowed).toEqual([]); // 这些键必须全部拒写
   });
 
-  it.fails('C2 world 分支是黑名单：服务端专属世界键 afSeasonEventFired/metricData/agentLogData 可被覆写', () => {
+  it('C2 world 分支是黑名单：服务端专属世界键 afSeasonEventFired/metricData/agentLogData 不得被覆写', () => {
     // save-guard.ts:147 只挡 SERVER_OWNED_WORLD_KEYS（save-guard.ts:31-34 的 11 个），
     // 而事件幂等键 afSeasonEventFired（season-events.ts:83 同一天只触发一次）、
     // 派生指标 metricData、行为流水 agentLogData 都在 WORLD_KEYS 里且不在黑名单 →

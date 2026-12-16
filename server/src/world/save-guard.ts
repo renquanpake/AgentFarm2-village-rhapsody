@@ -31,6 +31,25 @@ export const DEFAULT_LIMITS: SaveGuardLimits = { goldStep: 500, itemStep: 20, ma
 export const SERVER_OWNED_WORLD_KEYS = new Set([
   'socialData', 'claimsData', 'leaseData', 'delegatedData', 'noticeData', 'gossipData',
   'afStalls', 'fitnessData', 'staminaData', 'facilityData', 'livestockData',
+  // 2026-12-16 审计补登：这四项都是纯服务端事实源，客户端写它们等于篡改全服状态
+  // （agentLogData = 「他刚才干了什么」的全服分片流水；metricData = 指标；
+  // afSeasonEventFired = 季节事件去重标记；afFestivalContest = 赛事分数）。
+  'agentLogData', 'metricData', 'afSeasonEventFired', 'afFestivalContest',
+]);
+
+/**
+ * 服务端专属全局桶：客户端 save 一律拒写。
+ *
+ * 此前 save-guard 对 global 桶只判「是否已登记」（`!GLOBAL_KEYS.has(name)`），登记过即放行。
+ * 于是客户端一次 save 就能改 afPlayerIdx（宅基地序号）、afCardAssign（人设卡归属）、
+ * afSaveVersion（存档版本号，会诱发迁移整体重放）、afLastGameDay（日历推进锚点）。
+ * 这些键服务端一律直接写 state.globals，不走 save-guard，所以拦掉客户端写入零风险。
+ * 仍允许客户端写的只有 audioData / gameData（原版客户端的本地设置与全局游戏数据）。
+ */
+export const SERVER_OWNED_GLOBAL_KEYS = new Set([
+  'afSpawnCount', 'afCoordMigrated', 'afPlantBucketVillage', 'afStrayBucketRepaired',
+  'afDayAnchor', 'afLastGameDay', 'afLastStorm', 'afSaveVersion', 'afPlayerIdx',
+  'afCardAssign', 'afPersonaDrift',
 ]);
 
 /** 服务端专属玩家桶：客户端 save 一律拒写（afTasks 此前已豁免，此处补齐成长/新桶） */
@@ -155,6 +174,10 @@ export function guardSaveKey(
   if (bucket === 'player' && !CLIENT_OWNED_PLAYER_KEYS.has(name) && !PLAYER_KEYS.has(name)) {
     stats.rejected++; stats.byReason['unknown-key'] = (stats.byReason['unknown-key'] || 0) + 1;
     return { allow: false, value: null, reason: 'unknown-key' };
+  }
+  if (bucket === 'global' && SERVER_OWNED_GLOBAL_KEYS.has(name)) {
+    stats.rejected++; stats.byReason['server-owned-world'] = (stats.byReason['server-owned-world'] || 0) + 1;
+    return { allow: false, value: null, reason: 'server-owned-world' };
   }
   if (bucket === 'global' && !GLOBAL_KEYS.has(name)) {
     stats.rejected++; stats.byReason['unknown-key'] = (stats.byReason['unknown-key'] || 0) + 1;

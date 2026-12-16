@@ -115,13 +115,19 @@ export function sprinklerAutoWater(state: WorldState, tables: Tables): { watered
   const updates: Array<{ uId: number; sownAt: number; growDay: number }> = [];
   const gday = state.growDayMsValue();
   const now = Date.now();
+  // 去重：同一株作物可能被多台洒水器覆盖（邻格叠加装是合法操作），内层此前没做
+  // 去过重，被 k 台覆盖就一次推进 k 天（watered 也重复计数）—— 叠加越多作物熟得越快，
+  // 配合定时器等于凭空加速生长。按植株引用去重，一株一轮只结算一次。
+  const done = new Set<unknown>();
   for (const s of sprinklers) {
     const range = SPRINKLER_RANGE[s.level ?? 1] || 1;
     for (const p of plants) {
+      if (done.has(p)) continue;
       if (p.farmType !== 1 || !p.sownAt) continue;
       if (Math.abs(p.x - s.x) <= range && Math.abs(p.y - s.y) <= range) {
         const crop = CROP_BY_PLANT_ID.get(p.plantId);
         if (!crop || (p.growDay ?? 0) >= crop.days) continue;
+        done.add(p);
         p.sownAt = Math.max(p.sownAt - gday, now - gday * crop.days);
         p.growDay = Math.min(crop.days, Math.floor((now - p.sownAt) / gday));
         updates.push({ uId: p.uId, sownAt: p.sownAt, growDay: p.growDay });
