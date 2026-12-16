@@ -75,6 +75,25 @@ export function plotAt(state: WorldState, gx: number, gy: number): boolean {
   return worldPlots(state).some(p => p.x === gx && p.y === gy);
 }
 
+/**
+ * 「不能给别人种地」：犁过的地属于犁它的人（till 写 `owner`），别人不得在上面播种。
+ *
+ * 设计口径（2026-12-16 与作者确认）：
+ *   - **偷菜允许** —— 作物谁种的不影响谁能收，harvest 故意不做 owner 判定；
+ *   - **替别人种地不允许** —— 但你不能把种子下到别人犁好的地里，
+ *     否则你出种子出力、地是他的，等于白送。
+ * 无主地（还没犁的公共可种土、或旧存档里没有 owner 的 plot）仍然谁都能种。
+ *
+ * @returns 拒绝原因；`null` 表示可以种。
+ */
+export function sowBlockedByOtherOwner(state: WorldState, gx: number, gy: number, uid: string): string | null {
+  const plot = worldPlots(state).find(p => p.x === gx && p.y === gy);
+  if (!plot) return null;                       // 不是犁过的地 -> 公共可种土
+  const owner = String(plot.owner ?? '');
+  if (!owner || owner === uid) return null;     // 无主 / 自己的地
+  return `这块地是 ${owner} 犁的，不能替他种地`;
+}
+
 export function soilAt(tables: CropsTables, gx: number, gy: number): boolean {
   if (!tables.farm) return false;
   const F = tables.farm;

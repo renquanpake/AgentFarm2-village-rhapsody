@@ -5,9 +5,13 @@
 // save 就能清空或改写所有人的作物。
 // 修复：save-guard 对 plantData 走 mergePlantDataSave（按 owner 判定权限 + 新增限量）。
 import { describe, it, expect } from 'vitest';
+import path from 'node:path';
+import os from 'node:os';
 import {
   guardSaveKey, mergePlantDataSave, PLANT_SAVE_MAX_NEW, DEFAULT_LIMITS,
 } from '../../src/world/save-guard.ts';
+import { WorldState } from '../../src/persistence/state.ts';
+import { worldPlots, sowBlockedByOtherOwner } from '../../src/world/farm.ts';
 
 const plant = (uId: number, owner?: string, growDay = 0) => ({
   uId, plantId: 2, x: uId, y: 1, hp: 10, farmType: 1, growDay, sownAt: 1000,
@@ -87,6 +91,80 @@ describe('菜地合并：新增限量与归属打标', () => {
     const inc = doc({ sceneType: 99, plants: [plant(500)] });
     const { value } = mergePlantDataSave(serverState(), inc, 'me');
     expect(plantsOf(value, 99).map(p => p.uId)).toEqual([500]);
+  });
+});
+
+// 设计口径（2026-12-16 与作者确认）：偷菜允许，替别人种地不允许。
+describe('偷菜与「不能给别人种地」', () => {
+  it('偷收后客户端残留的别人植株不得被复活成自己的作物', () => {
+    // 场景：B 偷收了 A 的 1 号作物，服务端已删掉它，但 B 的本地清单还留着。
+    const serverAfterSteal = doc({ sceneType: 2, plants: [plant(2, 'bob', 2)] }); // 1 号已被收走
+    const thiefPayload = doc({ sceneType: 2, plants: [plant(1, 'alice', 3), plant(2, 'bob', 2)] });
+    const { value, stats } = mergePlantDataSave(serverAfterSteal, thiefPayload, 'thief');
+    expect(plantsOf(value, 2).map(p => p.uId), '别人的残留不能变成我的作物').toEqual([2]);
+    expect(stats.dropped).toBe(1);
+  });
+
+  it('无主的老植株被客户端当作新增提交时仍可接收（兼容旧存档）', () => {
+    const { value } = mergePlantDataSave(doc({ sceneType: 2, plants: [] }), doc({ sceneType: 2, plants: [plant(7)] }), 'me');
+    expect(plantsOf(value, 2).find(p => p.uId === 7)!.owner).toBe('me');
+  });
+
+  it('自己植株的残留照常接收（正常的本地同步）', () => {
+    const { value, stats } = mergePlantDataSave(doc({ sceneType: 2, plants: [] }), doc({ sceneType: 2, plants: [plant(8, 'me')] }), 'me');
+    expect(plantsOf(value, 2).map(p => p.uId)).toEqual([8]);
+    expect(stats.dropped).toBe(0);
+  });
+
+  it('播种归属规则：别人的地不能种，自己的/无主的可以', () => {
+    // 用真实 WorldState 构建一块「alice 犁过的地」
+    const dir = path.join(os.tmpdir(), 'af-sow-' + Math.random().toString(36).slice(2));
+    const st = new WorldState({ savesDir: path.join(dir, 'saves'), seedFile: '', slot: 1, farmLeft: 14, spawns: null, growDayMs: 600000, init: false });
+    worldPlots(st).push({ x: 5, y: 5, plantUID: 0, farmType: 1, owner: 'alice' });
+    expect(sowBlockedByOtherOwner(st, 5, 5, 'alice'), '自己的地可以种').toBeNull();
+    expect(sowBlockedByOtherOwner(st, 5, 5, 'bob'), '别人的地不能替他种').toContain('alice');
+    expect(sowBlockedByOtherOwner(st, 9, 9, 'bob'), '没犁过的公共土谁都能种').toBeNull();
+    // 老存档里没有 owner 的 plot 视为无主
+    worldPlots(st).push({ x: 6, y: 6, plantUID: 0, farmType: 1 });
+    expect(sowBlockedByOtherOwner(st, 6, 6, 'bob'), '无主地谁都能种').toBeNull();
+  });
+
+  it('偷菜：别人的**成熟**作物可以被收走（这正是偷菜在协议上的形态）', () => {
+    const cur = doc({ sceneType: 2, plants: [plant(1, 'alice', 2), plant(2, 'alice', 1)] });
+    // 作物 2 号两天成熟：1 号熟了、2 号没熟
+    const ctx = { cropDaysOf: () => 2 };
+    const { value, stats } = mergePlantDataSave(cur, doc({ sceneType: 2, plants: [] }), 'thief', ctx);
+    expect(plantsOf(value, 2).map(p => p.uId), '熟了能偷，没熟不能拔').toEqual([2]);
+    expect(stats.stolen).toBe(1);
+  });
+
+  it('偷菜限量：一次 save 最多收 5 株别人的成熟作物，超出的原样保留', () => {
+    const plants = Array.from({ length: 8 }, (_, i) => plant(10 + i, 'alice', 9));
+    const { value, stats } = mergePlantDataSave(doc({ sceneType: 2, plants }), doc({ sceneType: 2, plants: [] }), 'thief', { cropDaysOf: () => 2 });
+    expect(stats.stolen).toBe(5);
+    expect(plantsOf(value, 2)).toHaveLength(3); // 8 - 5 = 3 株没被收走
+  });
+
+  it('不能给别人种地：新作物落在别人犁过的地上会被拒收', () => {
+    const cur = doc({ sceneType: 2, plants: [] });
+    const incoming = doc({ sceneType: 2, plants: [plant(30)] }); // 无主新株，但坐标落在 alice 的地上
+    const { value, stats } = mergePlantDataSave(cur, incoming, 'bob', { plotOwnerOf: () => 'alice' });
+    expect(plantsOf(value, 2)).toHaveLength(0);
+    expect(stats.dropped).toBe(1);
+    // 对照：种在自己的地上就没事
+    const ok = mergePlantDataSave(cur, incoming, 'bob', { plotOwnerOf: () => 'bob' });
+    expect(plantsOf(ok.value, 2).map(p => p.uId)).toEqual([30]);
+  });
+
+  it('人类玩家犁的地（客户端造的、无 owner）会被打上归属，规则才真正生效', () => {
+    const farm = { plotDatas: [{ sceneType: 2, plots: [{ x: 5, y: 5, plantUID: 0 }, { x: 6, y: 6, owner: 'alice' }] }] };
+    const v = guardSaveKey('farmData', 'world', farm, undefined, DEFAULT_LIMITS, {}, 'bob');
+    const plots = (v.value as { plotDatas: Array<{ plots: Array<Record<string, unknown>> }> }).plotDatas[0].plots;
+    expect(plots[0].owner, '无主的田块被犁的人认领').toBe('bob');
+    expect(plots[1].owner, '已有归属绝不覆盖').toBe('alice');
+    // 关掉打标
+    const off = guardSaveKey('farmData', 'world', { plotDatas: [{ plots: [{ x: 1, y: 1 }] }] }, undefined, DEFAULT_LIMITS, { AF_PLOT_OWNER_STAMP: '0' }, 'bob');
+    expect((off.value as { plotDatas: Array<{ plots: Array<Record<string, unknown>> }> }).plotDatas[0].plots[0].owner).toBeUndefined();
   });
 });
 

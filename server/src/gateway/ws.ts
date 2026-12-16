@@ -44,7 +44,7 @@ import { pushAgentMail, agentMailOf, pushAsk, asksOf, ASK_KEY } from '../world/a
 // 查询类动作不写行为流水（否则「看流水」本身会污染流水，问答里出现「他刚看了流水」）
 const SILENT_OPS = new Set(['recap', 'mail', 'reply', 'observe', 'inbox', 'chat_log', 'dm_log', 'agent_move_state']);
 import { economyHookEnabled, economyHookFrozenMsg } from '../world/economy-gates.ts';
-import { worldPlants, worldPlots, worldSprinklers, growPlants, plantAtWorld, cropAtWorld, knapAdd, knapHas, knapSub, treeOf, nextPlantUid, soilAt, waterAt, plotAt } from '../world/farm.ts';
+import { worldPlants, worldPlots, worldSprinklers, growPlants, plantAtWorld, cropAtWorld, knapAdd, knapHas, knapSub, treeOf, nextPlantUid, soilAt, waterAt, plotAt, sowBlockedByOtherOwner } from '../world/farm.ts';
 import { PLANT_CROPS, pickWeighted, FISH_POOL, MINE_POOL } from '../world/tables.ts';
 import { catalogNotice } from '../world/act-catalog.ts';
 import { npcDialoguePrompt } from '../world/dialogue-prompt.ts';
@@ -542,7 +542,17 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
           // D17 客户端直写防护：服务端专属桶拒写 / 背包增量封顶 / 未注册键拒写（见 world/save-guard.ts）
           const verdict = guardSaveKey(name, b ? b[0] : 'player', val,
             b && b[0] === 'player' ? state.playersDb.get(uid)?.get(name) : state.world.get(name),
-            undefined, process.env, uid);
+            undefined, process.env, uid,
+            // 菜地合并需要两个外部事实：这格地是谁犁的（不能给别人种地）、
+            // 这种作物几天熟（只有熟的才能被偷收）。
+            {
+              plotOwnerOf: (gx: number, gy: number) => {
+                const pl = worldPlots(state).find(x => x.x === gx && x.y === gy);
+                const o = String(pl?.owner ?? '');
+                return o || null;
+              },
+              cropDaysOf: (plantId: number) => app.tables.cropOf(plantId)?.days ?? Number.POSITIVE_INFINITY,
+            });
           if (!verdict.allow) {
             guarded++;
             log.write('info', 'ws', `[save] 拒写 ${key}（${verdict.reason}${verdict.detail ? '：' + verdict.detail : ''}）`);
@@ -1487,6 +1497,9 @@ responseType = 'move_started';
             if (!knapHas(pm, seedId, 1)) { result.msg = `背包里没有 ${crop.name}种子（先用 buy 买 id=${seedId}）`; continue; }
             if (!soilAt(app.tables, gx, gy) && !plotAt(state, gx, gy)) { result.msg = `这个格子不能种（${gx},${gy}）：不是可种土或农田`; continue; }
             if (plantAtWorld(state, gx, gy)) { result.msg = '这个格子已经有植物了'; continue; }
+            // 不能给别人种地：犁过的地归犁它的人（偷菜仍允许，见 harvest —— 故意不判 owner）
+            const _sowBlocked = sowBlockedByOtherOwner(state, gx, gy, uid);
+            if (_sowBlocked) { result = { ok: false, msg: _sowBlocked }; continue; }
             knapSub(pm, seedId, 1);
             // owner：植株归属。save-guard 的菜地合并靠它判定「谁能改这一株」，
             // 风暴保险（calendar.ts:133 `if (v.owner)`）也靠它 —— 此前没写，保险是死代码。

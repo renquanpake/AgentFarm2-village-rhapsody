@@ -77,28 +77,76 @@ interface PlantsDoc { datas?: PlantScene[]; [k: string]: unknown }
 
 export interface PlantMergeStats { kept: number; accepted: number; dropped: number; capped: number }
 
+/** 菜地合并的外部依赖（保持 save-guard 纯函数，不反向 import farm/tables） */
+export interface PlantMergeCtx {
+  /** 某格田地的主人（没犁过/无主 -> null）。用于「不能给别人种地」 */
+  plotOwnerOf?: (gx: number, gy: number) => string | null;
+  /** 作物成熟所需天数（未知 -> 视为无穷，即不可偷收） */
+  cropDaysOf?: (plantId: number) => number;
+  /** 单次 save 允许「收走别人成熟作物」的株数上限（偷菜限量，防一次清空） */
+  maxStealPerSave?: number;
+}
+
+/** 单次 save 最多偷收别人多少株成熟作物 */
+export const PLANT_SAVE_MAX_STEAL = 5;
+
+/**
+ * 给没有归属的田块打上「第一个保存它的人」。
+ *
+ * 为什么需要：原版客户端犁地也在本地完成（mod 不发 act till），所以人类玩家犁出来的
+ * plot 没有 `owner` 字段。而「不能给别人种地」要靠 `owner` 判定 —— 不补这一层，
+ * 这条规则对人类玩家的主路径等于不存在。
+ *
+ * 只补空、绝不覆盖已有归属；`AF_PLOT_OWNER_STAMP=0` 可关闭。
+ */
+export function stampPlotOwners(value: unknown, uid: string): unknown {
+  const fd = value as { plotDatas?: Array<{ plots?: Array<Record<string, unknown>> }> } | null;
+  if (!fd || typeof fd !== 'object' || !Array.isArray(fd.plotDatas)) return value;
+  for (const sc of fd.plotDatas) {
+    if (!sc || typeof sc !== 'object' || !Array.isArray(sc.plots)) continue;
+    for (const pl of sc.plots) {
+      if (pl && typeof pl === 'object' && !pl.owner) pl.owner = uid;
+    }
+  }
+  return fd;
+}
+
 /**
  * 菜地清单按归属合并（替代整桶覆盖）。
  *
- * 规则：
- *  1. 客户端**改不动也删不掉**别人的植株（`owner` 存在且不等于发送者）—— 这是本函数存在的理由。
- *  2. 自己种的植株允许改、也允许删（原版收获/铲除流程走 save 也放行）。
- *     历史上没有 `owner` 的老植株：允许改（兼容），但**不允许通过 save 删除** ——
- *     否则「删光无主植株」就成了绕过归属检查的旁路。老植株的自然消失走服务端动作
- *     （act harvest / 枯萎清理），不依赖客户端 save。
- *  3. 服务端没见过的 uId 视为新增，总量封顶 `maxNew`，并强制打上发送者 `owner`。
- *  4. 入参结构异常（datas 不是数组）时整体保留服务端现值，不做任何删改。
+ * 设计口径（2026-12-16 与作者确认）：**偷菜允许，替别人种地不允许。**
  *
- * 残余风险（已知、可接受）：没有 owner 的老植株仍可被任何人**改**（改不了、删不掉的是
- * 已带 owner 的）。随着游戏推进，新播种的植株都会带 owner，这个窗口会自然关闭。
+ * 为什么不能简单地「别人的一律不许动」：原版 Cocos 客户端才是 plantData 的作者
+ * （`client/mod/agentfarm.js` 里 plantData 出现 0 次，mod 也不发 act plant），
+ * 人类玩家的播种/收获全在原版客户端本地完成再整份同步。所以「偷菜」在协议上就是
+ * 「B 的存档里少了 A 那株」—— 一律禁删等于把偷菜堵死。
+ *
+ * 最终规则：
+ *  1. 别人的植株**不能被改**（改 growDay 抢熟、改坐标搬走都不行）。
+ *  2. 别人的植株**只能被「收」**：只有当它已成熟（growDay >= crop.days）时，
+ *     发送者的存档才有权让它消失，且单次 save 最多 `maxStealPerSave` 株。
+ *     拔别人没熟的苗 = 破坏，原样保留。
+ *  3. 自己种的：可改可删（原版收获/铲除流程正常）。
+ *  4. 新增（服务端没见过的 uId）：强制 `owner = 发送者`；但若该格田地已被别人犁过，
+ *     则拒收 —— 这就是「不能给别人种地」。
+ *  5. 携带**别人** owner 的「新增」不是新增，是客户端残留的旧拷贝（典型：刚偷收完），
+ *     直接丢弃，否则偷完还能复活再收一次。
+ *  6. 入参结构异常（datas 非数组 / plants 非数组）保留服务端现状 —— 畸形字段不构成删除授权。
  */
 export function mergePlantDataSave(
   current: unknown,
   incoming: unknown,
   senderUid: string,
+  ctx: PlantMergeCtx = {},
   maxNew: number = PLANT_SAVE_MAX_NEW,
-): { value: unknown; stats: PlantMergeStats } {
-  const stats: PlantMergeStats = { kept: 0, accepted: 0, dropped: 0, capped: 0 };
+): { value: unknown; stats: PlantMergeStats & { stolen: number } } {
+  const stats: PlantMergeStats & { stolen: number } = { kept: 0, accepted: 0, dropped: 0, capped: 0, stolen: 0 };
+  const maxSteal = ctx.maxStealPerSave ?? PLANT_SAVE_MAX_STEAL;
+  const daysOf = (plantId: number): number => {
+    const d = ctx.cropDaysOf?.(plantId);
+    return typeof d === 'number' && Number.isFinite(d) && d > 0 ? d : Number.POSITIVE_INFINITY;
+  };
+  const isMature = (p: PlantLike): boolean => Number(p.growDay ?? 0) >= daysOf(Number(p.plantId));
   const cur = (current && typeof current === 'object' ? current : {}) as PlantsDoc;
   const inc = (incoming && typeof incoming === 'object' ? incoming : {}) as PlantsDoc;
   // 结构异常：保留服务端现值（fail-closed，绝不让一次畸形 save 清空全村菜地）
@@ -135,15 +183,29 @@ export function mergePlantDataSave(
       incById.delete(id);
       const owner = String(p.owner ?? '');
       if (!fromClient) {
-        // 规则 2：只有自己的植株能被 save 删掉；别人/无主的，缺席不等于授权删除
-        if (owner && owner === senderUid) { stats.dropped++; continue; }
+        // 删除请求
+        if (!owner || owner === senderUid) { stats.dropped++; continue; }   // 规则 3：自己的/无主的可删
+        if (isMature(p) && stats.stolen < maxSteal) {                        // 规则 2：偷菜 = 只能收熟的，且限量
+          stats.stolen++; stats.dropped++; continue;
+        }
+        // 别人的未熟作物 / 超出偷收额度 -> 原样保留（拔苗不算偷菜）
         merged.push(p); stats.kept++; continue;
       }
       if (owner && owner !== senderUid) { merged.push(p); stats.kept++; continue; } // 规则 1：别人的植株原样保留
       merged.push({ ...fromClient, uId: id, owner: owner || senderUid });          // 规则 2：自己的/无主的允许改
       stats.accepted++;
     }
-    for (const [id, p] of incById) {                                     // 规则 3：新增限量 + 强制归属
+    for (const [id, p] of incById) {
+      // 规则 3b：带着**别人** owner 的「新增」不是新增，是客户端残留的旧拷贝。
+      // 典型场景：B 偷收了 A 的作物，服务端已删除该植株，但 B 的本地 plantData 还留着它，
+      // 下次 save 就把这株当新作物提交上来 —— 若不拦，等于偷完之后还能把它变成自己的
+      // 再收一次。只有无主（兼容老档）或自己的，才允许作为新增接收。
+      const incOwner = String((p as PlantLike).owner ?? '');
+      if (incOwner && incOwner !== senderUid) { stats.dropped++; continue; }
+      // 规则 4「不能给别人种地」：该格田地已被别人犁过 -> 拒收这株新作物
+      const plotOwner = ctx.plotOwnerOf?.(Number(p.x), Number(p.y));
+      if (plotOwner && plotOwner !== senderUid) { stats.dropped++; continue; }
+      // 规则 3：新增限量 + 强制归属
       const rec = takeNew(p, id);
       if (rec) merged.push(rec);
     }
@@ -257,6 +319,7 @@ export function guardSaveKey(
   limits: SaveGuardLimits = DEFAULT_LIMITS,
   env: Record<string, string | undefined> = process.env,
   senderUid?: string,
+  mergeCtx?: PlantMergeCtx,
 ): SaveGuardVerdict {
   stats.checked++;
   const trusted = env.AF_TRUST_CLIENT_SAVE === '1' || env.AF_TRUST_CLIENT_SAVE === 'true';
@@ -279,13 +342,21 @@ export function guardSaveKey(
   // 回滚开关：AF_PLANT_SAVE_MERGE=0 立刻退回旧的整桶覆盖行为。
   if (bucket === 'world' && name === 'plantData' && senderUid
       && !(env.AF_PLANT_SAVE_MERGE === '0' || env.AF_PLANT_SAVE_MERGE === 'false')) {
-    const merged = mergePlantDataSave(current, incoming, senderUid);
+    const merged = mergePlantDataSave(current, incoming, senderUid, mergeCtx);
     stats.byReason['plant-merged'] = (stats.byReason['plant-merged'] || 0) + 1;
     return {
       allow: true,
       value: merged.value,
-      detail: `plant-merge kept=${merged.stats.kept} accepted=${merged.stats.accepted} capped=${merged.stats.capped}`,
+      detail: `plant-merge kept=${merged.stats.kept} accepted=${merged.stats.accepted}`
+        + ` stolen=${merged.stats.stolen} capped=${merged.stats.capped} dropped=${merged.stats.dropped}`,
     };
+  }
+
+  // 田块归属打标：人类玩家犁的地是客户端造的，没有 owner；不补这一层，
+  // 「不能给别人种地」对主路径就是空规则。只补空，不覆盖已有归属。
+  if (bucket === 'world' && name === 'farmData' && senderUid
+      && !(env.AF_PLOT_OWNER_STAMP === '0' || env.AF_PLOT_OWNER_STAMP === 'false')) {
+    return { allow: true, value: stampPlotOwners(incoming, senderUid), detail: 'plot-owner-stamp' };
   }
   if (bucket === 'player' && SERVER_OWNED_PLAYER_KEYS.has(name)) {
     stats.rejected++; stats.byReason['server-owned-player'] = (stats.byReason['server-owned-player'] || 0) + 1;
