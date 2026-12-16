@@ -571,6 +571,14 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
   // ---------- 服务器状态缓存 ----------
   const serverCache = new Map(); // serverKey -> value(string)
   let ws = null, connected = false, syncReady = false;
+  // 【af-account】socket 就绪钩子：每次 new WebSocket 成功 open（含断线重连）都会回调一次。
+  // 根因背景：injectWxDmUI 是加载期 IIFE，那时 ws 还是 null，`if (ws) wxdmWrap(ws)` 永不执行；
+  // 全仓也没有构造器补丁 → 私聊面板的事件监听从未挂上。这里给「连接建立」一个正式挂载点。
+  const afSocketOpenHooks = [];
+  function afOnSocketOpen(fn) { if (typeof fn === 'function') afSocketOpenHooks.push(fn); }
+  function afRunSocketOpenHooks(sock) {
+    for (const fn of afSocketOpenHooks) { try { fn(sock); } catch (e) { console.warn('[AF] socket open hook 失败:', e && e.message); } }
+  }
 
   // ---------- 包装 localStorage ----------
   const orig = {
@@ -636,6 +644,7 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     ws.onopen = function () {
       connected = true;
       ws.send(JSON.stringify({ t: 'join', uid, nick, token: token || '' }));
+      afRunSocketOpenHooks(ws); // 先 join 再放钩子：钩子里若发消息，服务端已认这个 socket
       if (pending.size) flush();
       startPosSync();
       toast('已连接 · ' + (nick || uid), 'ok');
@@ -1179,13 +1188,15 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         const layer = app.pnlSceneLayer || (cc.director.getScene() && cc.director.getScene().getChildByName('Canvas'));
         if (!layer) return null;
         layer.addChild(n);
-        // 名字标签
-        const lb = new cc.Node('AFName');
-        const lbl = lb.addComponent(cc.Label);
-        lbl.fontSize = 16;
-        lbl.string = (remotePlayers.get(uid2) || { nick: uid2 }).nick;
-        lb.setPosition(0, 60, 0);
-        n.addChild(lb);
+        // 名字标签（遵循设置面板的「名牌显隐」；afAcctNameplatesOn 定义见文件末 af-account 段）
+        if (afAcctNameplatesOn()) {
+          const lb = new cc.Node('AFName');
+          const lbl = lb.addComponent(cc.Label);
+          lbl.fontSize = 16;
+          lbl.string = (remotePlayers.get(uid2) || { nick: uid2 }).nick;
+          lb.setPosition(0, 60, 0);
+          n.addChild(lb);
+        }
         remotes.set(uid2, n);
         // 点击对方 → 社交交互面板（近距离对话/送礼/好感/关系）
         try {
@@ -2088,8 +2099,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     return p && p.style.display === 'flex';
   }
   function openDmPanel(peerUid) {
+    // 【af-account】旧入口变成桥梁：af-dm-* 面板已下线，统一转到 wxdm 浮层（避免未来调用方拿到 null 报错）
+    if (typeof window.__AF_WXDM_OPEN__ === 'function') { try { window.__AF_WXDM_OPEN__(peerUid); return; } catch (e) {} }
     const panel = document.getElementById('af-dm-panel');
-    if (panel) panel.style.display = 'flex';
+    if (!panel) return;
     // 主动拉一次已解锁对象：服务端支持 dm_unlocked 请求。此前只在登录时被动收一次推送，
     // 于是「后来才见面解锁的人」永远不出现在面板里（2026-10-03 实机发现：面板空）
     if (connected) ws.send(JSON.stringify({ t: 'dm_unlocked' }));
@@ -3665,8 +3678,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     function sendMsg() {
       const t = input.value.trim();
       if (!t) return;
-      if (connected) ws.send(JSON.stringify({ t: 'agent_msg', text: t }));
-      else if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '尚未连接服务器，稍后再试');
+      // 【af-account】未连接不得「假成功」：保留输入框内容，明确报错
+      if (!connected || !ws || ws.readyState !== 1) {
+        toast('未连接服务器，指令没发出去', 'err');
+        if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '尚未连接服务器，指令未发送（内容已保留在输入框）');
+        return;
+      }
+      ws.send(JSON.stringify({ t: 'agent_msg', text: t }));
       input.value = '';
       panel.querySelector('#af-agent-ask-echo').textContent = '已问：' + t;
       loadRecap();               // 立刻刷新：没托管时会看到明确回执
@@ -3690,16 +3708,28 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     });
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMsg(); } });
     AFUNI.on(intBtn, () => {
-      if (connected) ws.send(JSON.stringify({ t: 'agent_interrupt' }));
+      // 【af-account】不再假成功：未连接时既不能发指令，也不能播「已停手」的活动/气泡
+      if (!connected || !ws || ws.readyState !== 1) {
+        toast('未连接服务器，打断指令没发出去', 'err');
+        if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '未连接到服务器，打断指令未发送');
+        return;
+      }
+      ws.send(JSON.stringify({ t: 'agent_interrupt' }));
       if (window.__AF_AGENT_ACTIVITY__) window.__AF_AGENT_ACTIVITY__('你手动按了 ⏸，Agent 已停手等你指挥', true);
       if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '已发送打断指令');
-      toast('已打断 Agent', 'info');
+      toast('已发送打断指令', 'info');
     });
     AFUNI.on(resBtn, () => {
-      if (connected) ws.send(JSON.stringify({ t: 'agent_resume' }));
+      // 【af-account】同上：未连接不得播「恢复行动」的本地假状态
+      if (!connected || !ws || ws.readyState !== 1) {
+        toast('未连接服务器，恢复指令没发出去', 'err');
+        if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '未连接到服务器，恢复指令未发送');
+        return;
+      }
+      ws.send(JSON.stringify({ t: 'agent_resume' }));
       if (window.__AF_AGENT_ACTIVITY__) window.__AF_AGENT_ACTIVITY__('恢复行动，继续原计划', false);
       if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '已发送恢复指令');
-      toast('Agent 恢复行动', 'ok');
+      toast('已发送恢复指令', 'ok');
     });
     window.__AF_AGENT_STATUS__ = updateAgentStatus;
     updateAgentStatus(false);
@@ -4098,81 +4128,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     } catch (e) {}
   }
 
-  // ---------- 1:1 私聊面板（💬 按钮 + 左侧已解锁列表 + 右侧聊天框）----------
+  // ---------- 1:1 私聊：入口已合并到微信式浮层（af-wxdm-*），此处不再建「💬 私聊」同名按钮 ----------
+  // 【af-account】审计结论：同屏曾有两个都叫「💬 私聊」的入口（左上 af-dm-* / 右下 af-wxdm-*），
+  // 数据与状态各维护一份，玩家无法判断该点哪个。保留实现更完整的 wxdm（联系人 + 气泡流 + 司机会话），
+  // 旧面板整体下线；dm_* 协议函数（onDmIn/onDmResult/dmCache…）保留不动 —— 收私聊时仍会在主聊天流留一行。
+  // 若将来要从「点击玩家」直达会话，调 window.__AF_WXDM_OPEN__(uid) 即可（wxdm 段已导出）。
   function injectDmUI() {
-    if (document.getElementById('af-dm-btn')) return;
-    const css = document.createElement('style');
-    css.textContent = `
-      #af-dm-btn { position: fixed; top: 46px; left: 56px; z-index: 99990; cursor: pointer;
-        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius: 6px;
-        padding: 5px 10px; font: 13px "Microsoft YaHei", sans-serif; box-shadow: 0 2px 6px var(--af-c-black-40); }
-      #af-dm-btn:hover { background: var(--af-c-glass-solid); }
-      #af-dm-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: 100000;
-        width: 540px; max-width: 94vw; display: none; flex-direction: column;
-        background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius: 10px;
-        box-shadow: 0 8px 30px var(--af-c-black-70); font: 13px "Microsoft YaHei", sans-serif; }
-      #af-dm-panel .hd { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px;
-        border-bottom: 1px solid var(--af-c-panel); }
-      #af-dm-panel .hd b { color: var(--af-c-gold); font-size: 15px; }
-      #af-dm-panel .hd .x { cursor: pointer; color: var(--af-c-text-dim); font-size: 16px; padding: 0 6px; }
-      #af-dm-panel .hd .x:hover { color: var(--af-c-danger); }
-      #af-dm-panel .bd { display: flex; flex: 1; min-height: 340px; }
-      #af-dm-panel .list { width: 170px; border-right: 1px solid var(--af-c-panel); overflow-y: auto; padding: 8px 0; }
-      #af-dm-panel .list .dm-peer { padding: 7px 14px; color: var(--af-c-text); cursor: pointer; }
-      #af-dm-panel .list .dm-peer:hover { background: var(--af-c-glow-gold); }
-      #af-dm-panel .list .dm-empty { color: var(--af-c-text-dim); padding: 10px 14px; font-size: 12px; }
-      #af-dm-panel .chat-col { flex: 1; display: flex; flex-direction: column; min-width: 0; }
-      #af-dm-panel .chat-name { padding: 8px 14px; color: var(--af-c-text); font-size: 12px; border-bottom: 1px solid var(--af-c-panel-deep); }
-      #af-dm-panel .chat-name b { color: var(--af-c-gold); font-size: 14px; }
-      #af-dm-panel .chat-name .st { color: var(--af-c-text-dim); font-size: 11px; margin-left: 8px; }
-      #af-dm-panel #af-dm-log { flex: 1; overflow-y: auto; padding: 10px 14px; color: var(--af-c-text); line-height: 1.7; }
-      #af-dm-panel #af-dm-log .dm-line { margin-bottom: 6px; }
-      #af-dm-panel #af-dm-log .dm-line.me { color: var(--af-c-sky-bright); }
-      #af-dm-panel #af-dm-log .dm-at { color: var(--af-c-text-dim); font-size: 11px; margin-right: 6px; }
-      #af-dm-panel #af-dm-log .dm-nick { color: var(--af-c-gold); font-size: 12px; }
-      #af-dm-panel #af-dm-log .dm-empty { color: var(--af-c-text-dim); text-align: center; margin-top: 40px; }
-      #af-dm-panel .chat-input { display: flex; gap: 8px; padding: 10px 14px; border-top: 1px solid var(--af-c-panel); }
-      #af-dm-panel .chat-input input { flex: 1; background: var(--af-c-bg); color: var(--af-c-light-soft); border: 1px solid var(--af-c-panel);
-        border-radius: 6px; padding: 7px 9px; font: 13px "Microsoft YaHei", sans-serif; outline: none; }
-      #af-dm-panel .chat-input button { background: var(--af-c-amber); border: 0; border-radius: 6px; padding: 7px 14px;
-        cursor: pointer; font: 13px "Microsoft YaHei", sans-serif; }
-      #af-dm-panel .chat-input button:hover { background: var(--af-c-amber); }
-    `;
-    document.head.appendChild(css);
-    const btn = document.createElement('div');
-    btn.id = 'af-dm-btn';
-    btn.textContent = '💬 私聊';
-    AFUNI.on(btn, () => openDmPanel(null));
-    document.body.appendChild(btn);
-    const panel = document.createElement('div');
-    panel.id = 'af-dm-panel';
-    panel.innerHTML = `
-      <div class="hd"><b>💬 我的私聊</b><span class="x" id="af-dm-x">✕</span></div>
-      <div class="bd">
-        <div class="list" id="af-dm-peers"></div>
-        <div class="chat-col">
-          <div class="chat-name"><b id="af-dm-name">未选择</b><span class="st" id="af-dm-status"></span></div>
-          <div id="af-dm-log"><div class="dm-empty">左侧选择一位已解锁的私聊对象</div></div>
-          <div class="chat-input">
-            <input id="af-dm-input" placeholder="输入消息，Enter 发送" maxlength="500">
-            <button id="af-dm-send">发送</button>
-          </div>
-        </div>
-      </div>`;
-    document.body.appendChild(panel);
-    AFUNI.on(panel.querySelector('#af-dm-x'), () => { panel.style.display = 'none'; }, { cls: false });
-    const inp = panel.querySelector('#af-dm-input');
-    const send = () => {
-      const t = inp.value.trim();
-      const targetUid = dmCache.target;
-      if (!targetUid) { if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '先选一位已解锁对象'); return; }
-      if (!t) return;
-      sendDm(targetUid, t);
-      inp.value = '';
-    };
-    AFUNI.on(panel.querySelector('#af-dm-send'), send);
-    inp.onkeydown = (e) => { if (e.key === 'Enter') send(); };
-    requestDmUnlockedList();
+    if (document.getElementById('af-dm-btn')) { try { document.getElementById('af-dm-btn').remove(); } catch (e) {} }
+    try { const d = document.getElementById('af-dm-panel'); if (d) d.remove(); } catch (e) {} // 热重载残留清理
   }
 
   // ---------- 隐藏原版多存档槽（只留槽位 1 作为唯一入口） ----------
@@ -4471,25 +4434,34 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       mkBtn('af-report-btn', '🕐 日报', () => { togglePop(reportPanel, 398); loadReportCard(); });
 
       // --- 五件套 · 帮助面板（按钮 + ? 键，文本输入中不触发） ---
+      // 【af-account】帮助文案对齐实现：删掉不存在的「数字键 1-3 切存档位」，「双击任意键」改正为 1 秒内两次按键，
+      //                     图标错配（人设卡/人物志）与重复条目（人物志列两次）一并纠正；入口按真实 rail 顺序重列。
       const HELP_HTML = `
 <div style="font-size:12px;line-height:1.8">
   <b>快捷操作</b><br>
-  Enter → 聊天输入<br>
-  双击任意键 → 取消托管<br>
-  WASD/方向键 → 移动角色<br>
-  数字键 1-3 → 切换存档位<br>
-  ? → 此帮助面板<br><br>
-  <b>斜杠命令</b><br>
-  /give [玩家ID] [物品ID] [数量]<br>
-  /fav [玩家ID]<br>
-  /bind [玩家ID]<br>
-  /task → 任务书<br>
-  /help → 此面板<br><br>
-  <b>入口按钮</b><br>
-  📖 日记 · 📮 指挥 · ⏸打断 ▶恢复<br>
-  🤖 状态 · 📜 任务书 · 💬 私聊<br>
-  🗺 人设卡 · 📋 人物志 · 📈 行情<br>
-  📋 公告 · 🕐 日程 · 🤖 人物志
+  Enter → 打开聊天 / 发送（Esc 关闭）<br>
+  WASD 或方向键 → 移动角色<br>
+  1 秒内连按两次任意键 → 取消托管（在输入框里打字不触发）<br>
+  ? → 此帮助面板<br>
+  点自己的角色 → 人设卡；点其他玩家 → 互动面板<br><br>
+  <b>斜杠命令</b>（聊天框内输入）<br>
+  /give 昵称 物品id 数量 → 送礼<br>
+  /fav 昵称 → 查好感<br>
+  /bind 昵称 → 绑定关系（/unbind 解除）<br>
+  /tp 昵称 → 传送到对方（需伴侣）<br>
+  /dm 昵称 消息 → 私聊（需已解锁）<br>
+  /task → 任务书 · /help → 此面板<br><br>
+  <b>右侧入口（自上而下）</b><br>
+  指挥 Agent · 📖 日记 · 人设卡<br>
+  打断 / 恢复 · 📈 行情 · 人物志<br>
+  加工 · 公告 · 日程 · 委托<br>
+  认领 · 日报 · ❓ 帮助 · ⚙ 设置<br>
+  📖 图鉴 · 🗺 大地图 · 🐎 快传 · 💬 私聊<br>
+  路网/地标 → 小地图图层显隐<br><br>
+  <b>左上入口</b><br>
+  📜 任务书<br><br>
+  <b>左侧入口（竖排）</b><br>
+  📮 信件 · 🏠 存档 · 🎪 赛事
 </div>`;
       const helpPanel = mkPanel('af-help-panel', '❓ 帮助', HELP_HTML, 430);
       mkBtn('af-help-btn', '❓ 帮助', () => togglePop(helpPanel, 430));
@@ -4529,7 +4501,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       }
       const npChk = settingsPanel.querySelector('#af-set-np');
       try { npChk.checked = localStorage.getItem('af.showNameplates') !== '0'; } catch (e) {}
-      npChk.addEventListener('change', () => { try { localStorage.setItem('af.showNameplates', npChk.checked ? '1' : '0'); } catch (e) {} });
+      npChk.addEventListener('change', () => { try { localStorage.setItem('af.showNameplates', npChk.checked ? '1' : '0'); } catch (e) {} try { if (window.__AF_APPLY_NAMEPLATES__) window.__AF_APPLY_NAMEPLATES__(); } catch (e) {} });
       const mvRange = settingsPanel.querySelector('#af-set-mvol'), mvVal = settingsPanel.querySelector('#af-set-mval');
       const svRange = settingsPanel.querySelector('#af-set-svol'), svVal = settingsPanel.querySelector('#af-set-sval');
       function syncSlider(range, valEl, w) { range.value = String(getVol(w)); valEl.textContent = Math.round(getVol(w) * 100) + '%'; }
@@ -4703,6 +4675,429 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       aOn(document.getElementById('af-relay-x'), () => { relayPanel.style.display = 'none'; });
     }
   } catch (e) { console.warn('[AF] 五件套余项面板注入失败：', e && e.message); }
+
+  // ================= A 区（账号与社交）· af-account =================
+  // 【af-account】名牌显隐：设置面板的开关此前只写 localStorage.af.showNameplates，全仓无人读取 → 死开关。
+  // 这里是唯一读取点：远程玩家节点建 AFName 标签时判定（ensureRemoteNode），开关变更时逐个切 active。
+  function afAcctNameplatesOn() {
+    try { return LS.getItem('af.showNameplates') !== '0'; } catch (e) { return true; }
+  }
+  function afAcctApplyNameplates() {
+    const on = afAcctNameplatesOn();
+    try {
+      remotes.forEach((n) => {
+        if (!n || !n.isValid) return;
+        const lb = (typeof n.getChildByName === 'function') ? n.getChildByName('AFName') : null;
+        if (lb) lb.active = on;
+      });
+    } catch (e) { /* Cocos 未就绪：下次建节点时按设置走 */ }
+  }
+  window.__AF_APPLY_NAMEPLATES__ = afAcctApplyNameplates; // 设置面板 change 回调的调用点
+
+  // 入口与面板：左侧竖排（右侧 19 项 rail 已排到 630px，新功能不再往右侧挤）
+  try {
+    (function afAcctUI() {
+      if (document.getElementById('af-acct-stack')) return;
+      const css = document.createElement('style');
+      css.textContent = `
+        /* af-account: 顶部第一行入口（跟在「📜 任务」右侧）——右侧 rail 已从 46px 排到 630px 小屏溢出，
+           左侧 86px 以下是村事面板常驻区、左下是聊天/村况/横幅，只有 top:46 这一行还有横向空间 */
+        #af-acct-stack { position: fixed; left: 80px; top: 46px; z-index: var(--af-z-rail,99990);
+          display: flex; gap: 6px; }
+        #af-acct-stack .af-acct-btn { position: relative; cursor: pointer; background: var(--af-c-glass-panel); color: var(--af-c-gold);
+          border: 1px solid var(--af-c-moss); border-radius: 6px; padding: 5px 10px; font: 13px var(--af-font-px);
+          box-shadow: 0 2px 6px var(--af-c-black-40); white-space: nowrap; }
+        #af-acct-stack .af-acct-btn:hover { background: var(--af-c-glass-solid); }
+        #af-acct-stack .af-acct-badge { position: absolute; top: -6px; right: -6px; min-width: 15px; height: 15px;
+          padding: 0 4px; border-radius: 8px; background: var(--af-c-danger); color: var(--af-c-light);
+          font: 10px/15px var(--af-font-px); text-align: center; display: none; }
+        #af-acct-stack .af-acct-badge.on { display: block; }
+        .af-acct-panel { position: fixed; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: var(--af-z-panel-hi,100001);
+          display: none; flex-direction: column; width: 380px; max-width: 94vw; max-height: 76vh;
+          background: linear-gradient(180deg, var(--af-c-glass-solid), var(--af-c-glass-bg-deep));
+          border: 1px solid var(--af-c-edge); border-top: 2px solid var(--af-c-gold); border-radius: var(--af-msg-radius);
+          backdrop-filter: blur(8px); box-shadow: 0 12px 40px var(--af-c-black-70); overflow: hidden;
+          font-family: var(--af-font-px); font-size: var(--af-font-size-sm); color: var(--af-c-text); }
+        .af-acct-panel .hd { display: flex; align-items: center; gap: 8px; padding: 9px 14px;
+          border-bottom: 1px solid var(--af-c-edge); background: var(--af-c-black-35); }
+        .af-acct-panel .hd b { color: var(--af-c-gold); font-size: var(--af-font-size-md); letter-spacing: .5px; }
+        .af-acct-panel .hd .x { margin-left: auto; cursor: pointer; color: var(--af-c-text-dim); padding: 0 4px; }
+        .af-acct-panel .hd .x:hover { color: var(--af-c-danger); }
+        .af-acct-panel .bd { padding: 10px 14px; line-height: 1.65; overflow-y: auto; scrollbar-width: thin; }
+        .af-acct-panel .note { color: var(--af-c-text-dim); font-size: 11px; }
+        .af-acct-slot { border: 1px solid var(--af-c-edge); border-radius: 8px; padding: 8px 10px; margin-bottom: 8px;
+          background: var(--af-c-white-04); }
+        .af-acct-slot.cur { border-color: var(--af-c-gold); }
+        .af-acct-slot .nm { color: var(--af-c-paper); font-weight: 600; }
+        .af-acct-slot .cur-tag { color: var(--af-c-gold); font-size: 11px; margin-left: 6px; }
+        .af-acct-slot .row { display: flex; gap: 6px; margin-top: 6px; align-items: center; }
+        .af-acct-btn2 { cursor: pointer; border: 1px solid var(--af-c-moss); background: var(--af-c-glass-panel); color: var(--af-c-gold);
+          border-radius: 5px; padding: 3px 9px; font: 12px var(--af-font-px); user-select: none; }
+        .af-acct-btn2:hover { background: var(--af-c-glass-solid); }
+        .af-acct-btn2.dis { opacity: .45; cursor: default; }
+        .af-acct-input { flex: 1; min-width: 0; background: var(--af-c-bg); color: var(--af-c-light-soft);
+          border: 1px solid var(--af-c-edge); border-radius: 5px; padding: 3px 7px; font: 12px var(--af-font-px); outline: none; }
+        .af-acct-letter { border-bottom: 1px dashed var(--af-c-edge); padding: 7px 0; }
+        .af-acct-letter .lh { display: flex; gap: 8px; align-items: baseline; }
+        .af-acct-letter .from { color: var(--af-c-gold); }
+        .af-acct-letter .at { color: var(--af-c-text-dim); font-size: 11px; margin-left: auto; }
+        .af-acct-letter .tx { white-space: pre-wrap; word-break: break-word; margin-top: 3px; }
+        .af-acct-letter.unread .from::before { content: '●'; color: var(--af-c-danger); font-size: 9px;
+          margin-right: 4px; vertical-align: middle; }
+        .af-acct-row { display: flex; align-items: baseline; gap: 8px; padding: 3px 4px; }
+        .af-acct-row .rk { color: var(--af-c-text-dim); width: 22px; flex: none; text-align: right; }
+        .af-acct-row .sc { margin-left: auto; color: var(--af-c-gold); }
+        .af-acct-row.me { background: var(--af-c-glow-gold-strong); border-radius: 4px; }
+        .af-acct-sec { color: var(--af-c-text-dim); font-size: 11px; letter-spacing: 1px;
+          margin: 10px 0 4px; border-bottom: 1px dashed var(--af-c-edge); }
+      `;
+      document.head.appendChild(css);
+
+      const stack = document.createElement('div');
+      stack.id = 'af-acct-stack';
+      document.body.appendChild(stack);
+
+      const panels = [];
+      function hideAll() { for (const p of panels) p.style.display = 'none'; }
+      function mkPanel(id, title) {
+        const p = document.createElement('div');
+        p.id = id; p.className = 'af-acct-panel';
+        p.innerHTML = '<div class="hd"><b>' + title + '</b><span class="x">✕</span></div><div class="bd">加载中…</div>';
+        aOn(p.querySelector('.x'), () => { p.style.display = 'none'; }, { cls: false });
+        document.body.appendChild(p);
+        panels.push(p);
+        return p;
+      }
+      function mkEntry(id, label, title, fn, badge) {
+        const b = document.createElement('div');
+        b.id = id; b.className = 'af-acct-btn'; b.textContent = label;
+        if (title) b.title = title;
+        if (badge) {
+          const bd = document.createElement('span');
+          bd.id = id + '-badge'; bd.className = 'af-acct-badge';
+          b.appendChild(bd);
+        }
+        aOn(b, fn, { cls: false });
+        stack.appendChild(b);
+        return b;
+      }
+      document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideAll(); });
+
+      // 统一的取数与错误口径：任何端点 404/401/网络失败都必须落到一句人话，不许白屏/永久「加载中…」
+      function acctFetch(path, body) {
+        const ac = (typeof AbortController === 'function') ? new AbortController() : null;
+        const timer = ac ? setTimeout(() => { try { ac.abort(); } catch (e) {} }, 12000) : null;
+        const opt = { method: body ? 'POST' : 'GET' };
+        if (ac) opt.signal = ac.signal;
+        if (body) {
+          opt.headers = { 'Content-Type': 'application/json' };
+          opt.body = JSON.stringify(Object.assign({ token: token || '' }, body));
+        }
+        const url = SERVER + path + (path.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(token || '');
+        return fetch(url, opt)
+          .then((r) => r.text().then((tx) => {
+            let j = null; try { j = tx ? JSON.parse(tx) : null; } catch (e) { j = null; }
+            return { status: r.status, body: j };
+          }))
+          .catch((e) => ({ status: 0, body: null, netErr: (e && e.message) || '网络错误' }))
+          .finally(() => { if (timer) clearTimeout(timer); });
+      }
+      function acctFailText(r) {
+        if (!r || r.status === 0) return '连不上服务器（' + ((r && r.netErr) || '网络错误') + '），请稍后重试';
+        if (r.status === 404) return '此功能需要更新的服务端';
+        if (r.status === 401) return '登录已过期，请重新登录';
+        if (r.body && r.body.msg) return String(r.body.msg);
+        if (r.status === 403) return '没有权限（403）';
+        return '加载失败（HTTP ' + r.status + '）';
+      }
+      function fmtTime(ms) {
+        const t = Number(ms || 0);
+        if (!t) return '—';
+        try {
+          return new Date(t).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' });
+        } catch (e) { return '—'; }
+      }
+
+      // ---------- 1) 存档位：3 槽列表（名字/是否存在/人数/上次游玩）+ 房主改名 + 切换 ----------
+      const savesPanel = mkPanel('af-saves-panel', '🏠 存档位');
+      const savesBd = savesPanel.querySelector('.bd');
+      let savesData = null;
+
+      function renderSaves() {
+        const d = savesData;
+        if (!d) { savesBd.innerHTML = '<div class="note">加载中…</div>'; return; }
+        let html = '<div class="note" style="margin-bottom:8px">存档位是整服共享的：切换会让全服重载，改档名只有房主能改。</div>';
+        for (const s of (d.saves || [])) {
+          const slot = Number(s.slot);
+          const cur = slot === Number(d.currentSlot);
+          html += '<div class="af-acct-slot' + (cur ? ' cur' : '') + '" data-slot="' + slot + '">' +
+            '<div><span class="nm">' + escHtml(s.name || ('存档' + slot)) + '</span>' +
+            (cur ? '<span class="cur-tag">· 当前档</span>' : '') +
+            (s.exists ? '' : ' <span class="note">（空档，切进去即新世界）</span>') + '</div>' +
+            '<div class="note">人数 ' + Number(s.playerCount || 0) + ' · 上次游玩 ' + fmtTime(s.lastPlayed) + '</div>' +
+            '<div class="row">' +
+            '<span class="af-acct-btn2" data-act="rename" data-slot="' + slot + '">改名</span>' +
+            '<span class="af-acct-btn2' + (cur ? ' dis' : '') + '" data-act="switch" data-slot="' + slot + '">' +
+            (cur ? '已在此档' : '切到此档') + '</span>' +
+            '<span class="note" data-st="' + slot + '"></span></div></div>';
+        }
+        savesBd.innerHTML = html;
+      }
+      function loadSaves() {
+        if (!token) { savesBd.innerHTML = '<div class="note">请先登录</div>'; return; }
+        savesBd.innerHTML = '<div class="note">加载中…</div>';
+        acctFetch('/af/saves').then((r) => {
+          if (r.status === 200 && r.body && r.body.ok) { savesData = r.body; renderSaves(); return; }
+          savesBd.innerHTML = '<div class="note">' + escHtml(acctFailText(r)) + '</div>';
+        });
+      }
+      function doSwitchSlot(slot, btn) {
+        if (btn && btn.classList.contains('dis')) return;
+        const run = () => {
+          if (btn) btn.classList.add('dis');
+          acctFetch('/af/switch-slot', { slot: Number(slot) }).then((r) => {
+            if (btn) btn.classList.remove('dis');
+            if (r.status === 200 && r.body && r.body.ok) {
+              if (r.body.msg && /already/.test(String(r.body.msg))) { toast('已经在这个存档位了', 'info'); loadSaves(); return; }
+              toast('已切换到存档' + slot + '，正在重载…', 'ok', 4000);
+              // 旧档主键必须清：否则新档拉取失败时原版 boot 会退回显示上一档的世界
+              try { localStorage.removeItem('villagedb_10000'); } catch (e) {}
+              setTimeout(() => { try { location.reload(); } catch (e) {} }, 1400);
+              return;
+            }
+            const msg = acctFailText(r);
+            const st = savesBd.querySelector('[data-st="' + slot + '"]');
+            if (st) st.textContent = msg;
+            toast(msg, 'err', 4000);
+          });
+        };
+        const U = window.AFUNI;
+        if (U && typeof U.dialog === 'function') {
+          U.dialog('切换存档位', '切到「存档' + slot + '」会把全服在线玩家踢下线并重载世界（当前进度已保存）。确定切换？', [
+            { label: '取消' },
+            { label: '确定切换', primary: true, fn: run },
+          ]);
+        } else run();
+      }
+      function startRenameSlot(slot) {
+        const row = savesBd.querySelector('.af-acct-slot[data-slot="' + slot + '"]');
+        if (!row || row.querySelector('.af-acct-input')) return;
+        const cur = ((savesData && savesData.saves) || []).find((s) => Number(s.slot) === Number(slot)) || {};
+        const bar = document.createElement('div');
+        bar.className = 'row';
+        const inp = document.createElement('input');
+        inp.className = 'af-acct-input'; inp.maxLength = 20; inp.placeholder = '新档名（≤20 字）';
+        inp.value = cur.name || '';
+        const save = document.createElement('span');
+        save.className = 'af-acct-btn2'; save.textContent = '保存';
+        const cancel = document.createElement('span');
+        cancel.className = 'af-acct-btn2'; cancel.textContent = '取消';
+        bar.appendChild(inp); bar.appendChild(save); bar.appendChild(cancel);
+        const old = row.querySelector('.row');
+        if (old) old.style.display = 'none';
+        row.appendChild(bar);
+        try { inp.focus(); inp.select(); } catch (e) {}
+        aOn(cancel, () => { bar.remove(); if (old) old.style.display = ''; }, { cls: false });
+        const submit = () => {
+          const nm = String(inp.value || '').trim().slice(0, 20);
+          if (!nm) { toast('档名不能为空', 'err'); return; }
+          acctFetch('/af/saves/rename', { slot: Number(slot), name: nm }).then((r) => {
+            if (r.status === 200 && r.body && r.body.ok) { toast('已改名为「' + nm + '」', 'ok'); loadSaves(); return; }
+            const msg = (r.status === 403) ? ((r.body && r.body.msg) || '只有房主能修改存档位') : acctFailText(r);
+            const st = row.querySelector('.note[data-st]');
+            if (st) st.textContent = msg;
+            toast(msg, 'err', 4000);
+          });
+        };
+        aOn(save, submit, { cls: false });
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); submit(); }
+          else if (e.key === 'Escape') { e.stopPropagation(); bar.remove(); if (old) old.style.display = ''; }
+        });
+      }
+      aOn(savesBd, (e) => {
+        const el = e.target && e.target.closest ? e.target.closest('[data-act]') : null;
+        if (!el) return;
+        const slot = Number(el.getAttribute('data-slot'));
+        const act = el.getAttribute('data-act');
+        if (act === 'rename') startRenameSlot(slot);
+        else if (act === 'switch') doSwitchSlot(slot, el);
+      }, { cls: false });
+      function openSaves() {
+        const wasOpen = savesPanel.style.display === 'flex';
+        hideAll();
+        if (wasOpen) return;
+        savesPanel.style.display = 'flex';
+        loadSaves();
+      }
+      mkEntry('af-saves-btn', '🏠 存档', '存档位：查看 3 个档的名字/人数/上次游玩；房主可改名与切换', openSaves);
+
+      // ---------- 2) 信件收件箱：GET /af/letter（服务端只给最近 10 封，无已读标记 → 读位存本地） ----------
+      const letterPanel = mkPanel('af-letter-panel', '📮 信件');
+      const letterBd = letterPanel.querySelector('.bd');
+      const LETTER_READ_KEY = 'af.letterReadAt';
+      function letterReadAt() {
+        try { return Number(LS.getItem(LETTER_READ_KEY) || 0) || 0; } catch (e) { return 0; }
+      }
+      function setBadge(n) {
+        const b = document.getElementById('af-letter-btn-badge');
+        if (!b) return;
+        b.textContent = n > 99 ? '99+' : String(n);
+        b.className = 'af-acct-badge' + (n > 0 ? ' on' : '');
+      }
+      function loadLetters(opt) {
+        const o = opt || {};
+        if (!token) { if (o.render) letterBd.innerHTML = '<div class="note">请先登录</div>'; return; }
+        if (o.render) letterBd.innerHTML = '<div class="note">加载中…</div>';
+        acctFetch('/af/letter').then((r) => {
+          if (r.status !== 200 || !r.body || r.body.ok === false) {
+            if (o.render) letterBd.innerHTML = '<div class="note">' + escHtml(acctFailText(r)) + '</div>';
+            setBadge(0);
+            return;
+          }
+          const inbox = Array.isArray(r.body.inbox) ? r.body.inbox : [];
+          const seen = letterReadAt();
+          let maxAt = seen, unread = 0;
+          for (const m of inbox) {
+            const at = Number(m.at || 0);
+            if (at > seen) unread++;
+            if (at > maxAt) maxAt = at;
+          }
+          setBadge(unread);
+          if (!o.render) return;
+          let html = '';
+          if (!inbox.length) html = '<div class="note">邮局还空着：串门、送礼、委托完成后会有信进来。</div>';
+          for (let i = inbox.length - 1; i >= 0; i--) { // 新 → 旧
+            const m = inbox[i];
+            const at = Number(m.at || 0);
+            html += '<div class="af-acct-letter' + (at > seen ? ' unread' : '') + '">' +
+              '<div class="lh"><span class="from">' + escHtml(m.from || '?') + '</span>' +
+              '<span class="at">' + fmtTime(at) + '</span></div>' +
+              '<div class="tx">' + escHtml(m.text || '') + '</div></div>';
+          }
+          html += '<div class="note" style="margin-top:8px">只显示最近 10 封；服务端累计 ' + Number(r.body.unread || inbox.length) + ' 封。</div>';
+          letterBd.innerHTML = html;
+          // 打开即已读：把读位推到最新一封的时间戳（服务端没有已读字段，所以只能本地记）
+          if (o.markRead && maxAt) { try { LS.setItem(LETTER_READ_KEY, String(maxAt)); } catch (e) {} setBadge(0); }
+        });
+      }
+      function openLetters() {
+        const wasOpen = letterPanel.style.display === 'flex';
+        hideAll();
+        if (wasOpen) return;
+        letterPanel.style.display = 'flex';
+        loadLetters({ render: true, markRead: true });
+      }
+      mkEntry('af-letter-btn', '📮 信件', '收件箱：串门/送礼/委托来的信（未读有角标）', openLetters, true);
+
+      // ---------- 3) 节日赛事：GET /af/festival（契约 §4：今日赛项/规则/我的排名/Top 榜 + 最近结算） ----------
+      const festPanel = mkPanel('af-festival-panel', '🎪 赛事');
+      const festBd = festPanel.querySelector('.bd');
+      function fmtLeft(endsAt) {
+        const t = Number(endsAt || 0);
+        if (!t) return '—';
+        const ms = t - Date.now();
+        if (ms <= 0) return '已结束';
+        const h = Math.floor(ms / 3600000), m = Math.floor((ms % 3600000) / 60000);
+        return h > 0 ? (h + ' 小时 ' + m + ' 分') : (m + ' 分钟');
+      }
+      function loadFestival() {
+        if (!token) { festBd.innerHTML = '<div class="note">请先登录</div>'; return; }
+        festBd.innerHTML = '<div class="note">加载中…</div>';
+        acctFetch('/af/festival').then((r) => {
+          if (r.status !== 200 || !r.body || r.body.ok === false) {
+            festBd.innerHTML = '<div class="note">' + escHtml(acctFailText(r)) + '</div>';
+            return;
+          }
+          const d = r.body;
+          const t = d.today;
+          let html = '';
+          if (!t) {
+            html += '<div class="note" style="margin-bottom:8px">今天没有节日。</div>';
+          } else {
+            html += '<div style="font-size:14px;color:var(--af-c-gold);font-weight:600">' + escHtml(t.name || '节日') + '</div>';
+            html += '<div class="note">第 ' + Number(t.day || 0) + ' 日 · 剩余 ' + fmtLeft(t.endsAt) + '</div>';
+            if (t.rule) html += '<div style="margin:6px 0">规则：' + escHtml(t.rule) + '</div>';
+            html += '<div style="margin:6px 0">我的排名：' +
+              (t.myRank ? ('第 ' + Number(t.myRank) + ' 名 · ' + Number(t.myScore || 0) + ' 分') : '未上榜') + '</div>';
+            const sc = Array.isArray(t.score) ? t.score : [];
+            html += '<div class="af-acct-sec">TOP 榜' + (sc.length ? '（' + sc.length + '）' : '') + '</div>';
+            if (!sc.length) html += '<div class="note">还没有人得分，去拿第一个名次。</div>';
+            for (const s of sc) {
+              html += '<div class="af-acct-row' + (s.mine ? ' me' : '') + '">' +
+                '<span class="rk">' + Number(s.rank || 0) + '</span>' +
+                '<span>' + escHtml(s.nick || s.uid || '?') + (s.mine ? '（我）' : '') + '</span>' +
+                '<span class="sc">' + Number(s.score || 0) + '</span></div>';
+            }
+          }
+          const lr = d.lastResult;
+          html += '<div class="af-acct-sec">最近结算</div>';
+          if (!lr) html += '<div class="note">暂无结算记录。</div>';
+          else {
+            html += '<div>第 ' + Number(lr.day || 0) + ' 日 · ' + escHtml(lr.name || '赛事') + '</div>';
+            if (lr.champion) html += '<div>🥇 ' + escHtml(lr.champion.nick || '?') + '（' + Number(lr.champion.score || 0) + ' 分）</div>';
+            if (lr.runnerUp) html += '<div>🥈 ' + escHtml(lr.runnerUp.nick || '?') + '（' + Number(lr.runnerUp.score || 0) + ' 分）</div>';
+            html += '<div class="note">我的名次：' + (lr.myPlace ? ('第 ' + Number(lr.myPlace) + ' 名') : '未参加') +
+              ' · 奖金 ' + Number(lr.myPrize || 0) + ' 金币</div>';
+          }
+          festBd.innerHTML = html;
+        });
+      }
+      function openFestival() {
+        const wasOpen = festPanel.style.display === 'flex';
+        hideAll();
+        if (wasOpen) return;
+        festPanel.style.display = 'flex';
+        loadFestival();
+      }
+      mkEntry('af-festival-btn', '🎪 赛事', '节日赛事：今日赛项/规则/我的排名/Top 榜/最近结算', openFestival);
+
+      // 角标轮询：登录后每 90s 刷一次未读（面板自带 12s 超时，不会挂住）
+      setInterval(() => { try { if (token && connected) loadLetters({ render: false }); } catch (e) {} }, 90000);
+      afOnSocketOpen(() => { try { if (ws && connected) { ws.send(JSON.stringify({ t: 'dm_unlocked' })); loadLetters({ render: false }); } } catch (e) {} });
+
+      // ---------- 4) 游戏内登出 / 切换账号（此前只有登录页能清凭证） ----------
+      function afAcctLogout() {
+        const run = () => {
+          try { LS.removeItem('af_token'); LS.removeItem('af_uid'); LS.removeItem('af_nick'); } catch (e) {}
+          try { LS.removeItem('af_selected_slot'); } catch (e) {}
+          try { const s = document.getElementById('af-acct-stack'); if (s) s.remove(); } catch (e) {}
+          toast('已退出登录，正在回到登录页…', 'ok');
+          setTimeout(() => { try { location.reload(); } catch (e) {} }, 600);
+        };
+        const U = window.AFUNI;
+        if (U && typeof U.dialog === 'function') {
+          U.dialog('退出登录', '会清除本机的登录凭证并回到登录页（服务器上的存档与角色不受影响）。确定退出？', [
+            { label: '取消' },
+            { label: '退出登录', primary: true, fn: run },
+          ]);
+        } else run();
+      }
+      // 挂在设置面板尾部（设置是本区的账号/系统面板，不新占屏幕槽位）
+      (function afAcctSettingsSection() {
+        const sp = document.getElementById('af-settings-panel');
+        const bd = sp && sp.querySelector('.bd');
+        if (!bd || document.getElementById('af-acct-logout')) return;
+        const box = document.createElement('div');
+        box.style.cssText = 'border-top:1px dashed var(--af-c-edge); margin-top:10px; padding-top:8px;';
+        const who = document.createElement('div');
+        who.style.cssText = 'font-size:12px; margin-bottom:6px; color:var(--af-c-text-dim);';
+        who.innerHTML = '账号：<b style="color:var(--af-c-paper)">' + escHtml(nick || uid || '未登录') + '</b>';
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex; gap:6px; flex-wrap:wrap;';
+        const out = document.createElement('span');
+        out.id = 'af-acct-logout'; out.className = 'af-acct-btn2'; out.textContent = '退出登录 / 切换账号';
+        aOn(out, afAcctLogout, { cls: false });
+        const go = document.createElement('span');
+        go.className = 'af-acct-btn2'; go.textContent = '存档位…';
+        aOn(go, () => { try { sp.style.display = 'none'; } catch (e) {} openSaves(); }, { cls: false });
+        row.appendChild(out); row.appendChild(go);
+        box.appendChild(who); box.appendChild(row);
+        bd.appendChild(box);
+      })();
+      window.__AF_ACCT__ = { openSaves, openLetters, openFestival, logout: afAcctLogout, nameplatesOn: afAcctNameplatesOn, applyNameplates: afAcctApplyNameplates };
+    })();
+  } catch (e) { console.warn('[AF] 账号/信件/赛事面板注入失败：', e && e.message); }
 
   // ---------- 微信式私聊浮层（右侧栈按钮入口：联系人 → 会话气泡流） ----------
   // 与左上角旧版私聊面板（injectDmUI 的 af-dm-* 节点）并存独立：ID 全量加 wxdm 前缀，
@@ -4928,8 +5323,13 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       function sendText() {
         const text = inputEl.value.trim();
         if (!text) return;
-        if (!connected) { toast('未连接服务器，无法发送', 'err'); }
-        else if (S.driver) {
+        // 【af-account】未连接时不再「假成功」：明确报错、**保留输入**（原实现先 toast 后无条件清空输入框）
+        if (!connected || !ws || ws.readyState !== 1) {
+          toast('未连接服务器，无法发送', 'err');
+          inputEl.focus();
+          return;
+        }
+        if (S.driver) {
           // 司机通道：Agent 收件箱（dm_send 对本人 uid 被服务端判无效）
           if (wsSend({ t: 'agent_msg', text })) { makeBubble(true, false, '', text); showTyping(); }
         } else if (S.target) {
@@ -4940,6 +5340,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           }
         } else {
           toast('先选一位联系人', 'info');
+          return; // 没选人也不该吃掉输入
         }
         inputEl.value = '';
         inputEl.focus();
@@ -5034,7 +5435,21 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           wxdmOnMsg(m);
         });
       }
+      // 【af-account】根因修复：本 IIFE 是加载期执行，那时 ws===null，原 `if (ws) wxdmWrap(ws)` 永不生效，
+      // 私聊面板的事件监听从未挂上（面板能开、消息永远不进）。改为注册到 socket 就绪钩子：
+      // 首连/断线重连每次 onopen 都会重新挂，且 wxdmWrap 自带 __afWxDmHooked 防重复。
+      afOnSocketOpen(wxdmWrap);
       try { if (ws) wxdmWrap(ws); } catch (e) {}
+      // 「点玩家 → 直达私聊」的统一入口（社交面板/未来入口都从这里进，避免再长出第二个同名按钮）
+      window.__AF_WXDM_OPEN__ = function (peerUid) {
+        try {
+          if (panel.style.display !== 'flex') openPanel();
+          if (peerUid) {
+            const p = ((window._afState && window._afState.players) || []).find((x) => String(x.uid) === String(peerUid));
+            openChat(String(peerUid), (p && p.nick) || String(peerUid));
+          }
+        } catch (e) { console.warn('[AF] 打开私聊失败:', e && e.message); }
+      };
     } catch (e) { console.warn('[AF] 微信式私聊面板注入失败：', e && e.message); }
   })();
 
