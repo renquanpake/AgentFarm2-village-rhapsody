@@ -28,3 +28,29 @@ server/node_modules/
 
 # 本地凭据（PAT 等，禁止入库）
 .monkeycode/local/
+
+# ─────────────────────────────────────────────
+# 调试产物：根目录下划线临时截图 / 日志 / 导出
+# （这些是 puppeteer 一次性验证的输出，脚本可随时重新生成，勿入库）
+# ─────────────────────────────────────────────
+/_*.png
+/_*.jpg
+/_*.txt
+/_*.log
+/_*.json
+/_*.bin
+/_*.bak
+
+# ── 一次性调试脚本 ──
+/tools/_dbg-*
+/tools/dbg-*
+/tools/_tmp-*
+/tools/_agnes-*
+/tools/_scan-*
+/tools/_out-*
+/tools/_modout/
+/tools/_t2.js
+
+# ── Drive 回传通道：只保留目录骨架，内容不入库 ──
+/drive-inbox/*
+!/drive-inbox/.gitkeep
