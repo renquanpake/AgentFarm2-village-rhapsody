@@ -541,7 +541,8 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
           const name = b ? b[1] : key.replace(/(_\d+|_u[0-9a-f]+)+$/g, '');
           // D17 客户端直写防护：服务端专属桶拒写 / 背包增量封顶 / 未注册键拒写（见 world/save-guard.ts）
           const verdict = guardSaveKey(name, b ? b[0] : 'player', val,
-            b && b[0] === 'player' ? state.playersDb.get(uid)?.get(name) : state.world.get(name));
+            b && b[0] === 'player' ? state.playersDb.get(uid)?.get(name) : state.world.get(name),
+            undefined, process.env, uid);
           if (!verdict.allow) {
             guarded++;
             log.write('info', 'ws', `[save] 拒写 ${key}（${verdict.reason}${verdict.detail ? '：' + verdict.detail : ''}）`);
@@ -567,7 +568,9 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
             if (!state.playersDb.has(uid)) state.playersDb.set(uid, new Map());
             state.playersDb.get(uid)!.set(name, val);
           }
-          kvOut.push([key, value]);
+          // 菜地清单广播合并后的权威值，而不是发送者的原始 payload ——
+          // 否则别的客户端会按攻击者那份（可能已被清空）去渲染，服务端与画面不一致。
+          kvOut.push([key, name === 'plantData' && b && b[0] === 'world' ? JSON.stringify(val) : value]);
         }
         state.schedulePersist();
         if (guarded) app.log.append('save.guarded', uid, { uid, guarded });
@@ -1485,12 +1488,14 @@ responseType = 'move_started';
             if (!soilAt(app.tables, gx, gy) && !plotAt(state, gx, gy)) { result.msg = `这个格子不能种（${gx},${gy}）：不是可种土或农田`; continue; }
             if (plantAtWorld(state, gx, gy)) { result.msg = '这个格子已经有植物了'; continue; }
             knapSub(pm, seedId, 1);
-            const p = { uId: nextPlantUid(state), plantId: crop.plantId, x: gx, y: gy, hp: 10, farmType: 1, growDay: 0, sownAt: Date.now() };
+            // owner：植株归属。save-guard 的菜地合并靠它判定「谁能改这一株」，
+            // 风暴保险（calendar.ts:133 `if (v.owner)`）也靠它 —— 此前没写，保险是死代码。
+            const p = { uId: nextPlantUid(state), plantId: crop.plantId, x: gx, y: gy, hp: 10, farmType: 1, growDay: 0, sownAt: Date.now(), owner: uid };
             worldPlants(state).push(p);
             const plot = worldPlots(state).find(pl => pl.x === gx && pl.y === gy);
             if (plot) plot.plantUID = p.uId;
             state.persist();
-            app.log.append('plant.sown', uid, { uId: p.uId, plantId: crop.plantId, x: gx, y: gy, sownAt: p.sownAt });
+            app.log.append('plant.sown', uid, { uId: p.uId, plantId: crop.plantId, x: gx, y: gy, sownAt: p.sownAt, owner: uid });
             app.log.append('item.consumed', uid, { uid, itemId: seedId, num: 1 });
             taskCount(state, app.tables, uid, 'plant');
             app.log.append('task.progress', uid, { uid, type: 'plant', n: 1 });

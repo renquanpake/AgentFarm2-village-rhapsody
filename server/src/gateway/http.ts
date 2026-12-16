@@ -592,6 +592,8 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
         // 哈希前缀只用于人工对比，非敏感
         replayHash: app.replayVerify.replayHash,
         liveHash: app.replayVerify.liveHash,
+        // 分域漂移（域名字典序）：供门9 判断漂的是不是服务端权威域
+        drifted: app.replayVerify.drifted,
         // E 包：广播队列深度 + 内存曲线尾部
         broadcastQueue: app.state.broadcastQueueDepth(),
         memTail: app.memSamples.slice(-20),

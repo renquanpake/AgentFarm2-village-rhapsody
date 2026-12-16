@@ -54,11 +54,30 @@ if (consistent) {
   console.log('CONSISTENT');
   process.exit(0);
 } else {
-  // 自由桶（knapData/playerData 等客户端可覆写）不参与 structuredHash，
-  // 但事件流里若混入「非重放可还原」的自由域漂移，会在此处暴露。
-  // 已知正常态：启动时 free 桶已被客户端 save 覆写 -> MISMATCH 属可接受诊断。
-  // 第九门判定：仅当 events=0 且 MISMATCH 时判 FAIL（无事件却漂移 = 真异常）。
-  const hardFail = (r.events || 0) === 0;
-  console.log(hardFail ? 'MISMATCH (events=0 -> FAIL)' : 'MISMATCH (有事件，自由桶漂移可接受；CI 仅记录不拦截)');
-  process.exit(hardFail && failOn ? 1 : 0);
+  // 旧判定（已废弃）：events=0 才 FAIL。问题是有事件时它永远不拦 ——
+  // 无论服务端权威域怎么漂，都只打一行「可接受」，门9 实际是瞎的。
+  //
+  // 新判定：看**哪个域**漂了。
+  //   - 服务端权威域（claimsData/leaseData/socialData/afTasks/agentPos/sprinklerData）
+  //     漂了 = 真异常，直接 FAIL，与 events 无关。
+  //   - 客户端本来就有写权的域默认容忍，可用 AF_REPLAY_ALLOW_DRIFT 覆盖
+  //     （逗号分隔；设成空串即「任何域漂移都 FAIL」）。
+  const drifted = Array.isArray(r.drifted) ? r.drifted : [];
+  const allow = String(process.env.AF_REPLAY_ALLOW_DRIFT ?? 'plantData,farmData')
+    .split(',').map(s => s.trim()).filter(Boolean);
+  const hardDrift = drifted.filter(d => !allow.includes(d));
+  if (drifted.length) console.log(`  漂移域=${drifted.join(',')}  容忍名单=${allow.join(',') || '(空)'}`);
+
+  // 整体哈希不一致但一个域都对不上：说明 structuredHashParts 漏了域（实现 bug），
+  // 这种「无法归因」不能当成可接受，直接判死。
+  if (!drifted.length) {
+    console.log('MISMATCH (无法归因到任何域 -> FAIL：哈希不一致却无漂移域，说明分域哈希漏了域)');
+    process.exit(failOn ? 1 : 0);
+  }
+  if (hardDrift.length) {
+    console.log(`MISMATCH (服务端权威域漂移：${hardDrift.join(',')} -> FAIL)`);
+    process.exit(failOn ? 1 : 0);
+  }
+  console.log('MISMATCH (仅客户端可写域漂移，已按 AF_REPLAY_ALLOW_DRIFT 容忍；CI 不拦截)');
+  process.exit(0);
 }

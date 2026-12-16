@@ -21,7 +21,7 @@ import { EventLog } from './persistence/events.ts';
 import { Tables } from './world/tables.ts';
 import { DmLogStore } from './world/social.ts';
 import { ManagedAgentManager, resolveProvider, type Provider } from './cognition/managed.ts';
-import { rebuildState, structuredHash } from './world/apply.ts';
+import { rebuildState, structuredHash, structuredHashParts } from './world/apply.ts';
 import { currentGameDay, ensureDayAnchor } from './world/calendar.ts';
 import { log } from './logging.ts';
 import { createNarrativeService, type NarrativeService } from './narrative/index.ts';
@@ -139,6 +139,8 @@ export class App {
     events: 0,
     replayHash: '',
     liveHash: '',
+		// 分域漂移：只列「两边哈希不同」的域，供门9 精确判定
+		drifted: [] as string[],
     ts: 0,
   };
 
@@ -165,14 +167,19 @@ export class App {
       const rebuilt = rebuildState(snap?.state ?? null, events, this.stateOpts, this.tables);
       const a = structuredHash(rebuilt);
       const b = structuredHash(this.state);
-      this.replayVerify = { consistent: a === b, events: events.length, replayHash: a.slice(0, 16), liveHash: b.slice(0, 16), ts: Date.now() };
+      // 分域比对：单个 sha256 只能报「不一致」，拆域后才能报「哪个域不一致」，
+      // 让门9 能只对服务端权威域报警、放过客户端本来就能写的域。
+      const pa = structuredHashParts(rebuilt);
+      const pb = structuredHashParts(this.state);
+      const drifted = Object.keys(pa).filter(k => pa[k] !== pb[k]).sort();
+      this.replayVerify = { consistent: a === b, events: events.length, replayHash: a.slice(0, 16), liveHash: b.slice(0, 16), drifted, ts: Date.now() };
       if (a !== b) {
-        log.write('warn', 'events', '一致性告警：重放哈希 != 运行状态哈希（启动自检，自由桶可覆写，详见 MEMORY）', { replay: a.slice(0, 12), live: b.slice(0, 12), events: events.length });
+        log.write('warn', 'events', '一致性告警：重放哈希 != 运行状态哈希（启动自检，自由桶可覆写，详见 MEMORY）', { replay: a.slice(0, 12), live: b.slice(0, 12), events: events.length, drifted });
       } else {
         log.write('info', 'events', '一致性校验通过', { events: events.length, hash: a.slice(0, 12) });
       }
     } catch (e) {
-      this.replayVerify = { consistent: false, events: 0, replayHash: '', liveHash: `ERR ${String((e as Error).message).slice(0, 40)}`, ts: Date.now() };
+      this.replayVerify = { consistent: false, events: 0, replayHash: '', liveHash: `ERR ${String((e as Error).message).slice(0, 40)}`, drifted: [], ts: Date.now() };
       log.write('warn', 'events', '一致性校验失败（不影响启动）', { error: (e as Error).message });
     }
   }

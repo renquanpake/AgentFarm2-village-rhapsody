@@ -64,6 +64,8 @@ export function applyEvent(state: WorldState, ev: GameEvent, tables: Tables): vo
       const rec: PlantRec = {
         uId: Number(p.uId), plantId: Number(p.plantId), x: Number(p.x), y: Number(p.y),
         hp: 10, farmType: 1, growDay: 0, sownAt: Number(p.sownAt),
+        // 归属必须跟着事件一起重放，否则重启后植株变「无主」，菜地合并与风暴保险双双失效
+        ...(p.owner ? { owner: String(p.owner) } : {}),
       };
       worldPlants(state).push(rec);
       const plot = worldPlots(state).find(pl => pl.x === rec.x && pl.y === rec.y);
@@ -238,6 +240,35 @@ export function structuredHash(state: WorldState): string {
     agentPos: [...state.agentPos.entries()],
   };
   return sha256(canonicalJson(owned));
+}
+
+/**
+ * 分域结构化哈希：把 structuredHash 的同一份输入拆成逐域摘要。
+ *
+ * 目的：单个 sha256 只能告诉「不一致」，不能告诉「哪个域不一致」。拆开之后，
+ * /af/replay-status 可以报出具体漂移域，门9 就能只对「服务端自己管」的域报警，
+ * 而放过客户端本来就有写权、必然漂移的域（plantData/farmData 等）。
+ *
+ * 注意：这是新增的并行实现，`structuredHash` 的行为（含哈希值）保持原样不动，
+ * 避免动到已有的回放一致性与快照判据。
+ */
+export function structuredHashParts(state: WorldState): Record<string, string> {
+  const parts: Record<string, unknown> = {
+    plantData: state.world.get('plantData') ?? null,
+    farmData: state.world.get('farmData') ?? null,
+    sprinklerData: state.world.get('sprinklerData') ?? null,
+    socialData: state.world.get('socialData') ?? null,
+    claimsData: state.world.get('claimsData') ?? null,
+    leaseData: state.world.get('leaseData') ?? null,
+    afTasks: [...state.playersDb.entries()]
+      .filter(([, m]) => m.has('afTasks'))
+      .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)) // Map 插入顺序不该影响哈希
+      .map(([uid, m]) => [uid, m.get('afTasks')] as [string, unknown]),
+    agentPos: [...state.agentPos.entries()],
+  };
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(parts)) out[k] = sha256(canonicalJson(v));
+  return out;
 }
 
 /** 从"最近快照 + 其后事件"重建状态（恢复/回放/一致性校验共用） */

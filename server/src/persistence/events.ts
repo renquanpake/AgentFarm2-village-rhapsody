@@ -25,7 +25,7 @@ export const EventSchemas: Record<string, z.ZodType<Record<string, unknown>>> = 
   'player.move': z.object({ scene: z.number(), x: z.number(), y: z.number() }),
   'agent.pos': z.object({ x: z.number(), y: z.number(), scene: z.number() }),
   'chat.msg': z.object({ nick: z.string(), text: z.string() }),
-  'plant.sown': z.object({ uId: z.number(), plantId: z.number(), x: z.number(), y: z.number(), sownAt: z.number() }),
+  'plant.sown': z.object({ uId: z.number(), plantId: z.number(), x: z.number(), y: z.number(), sownAt: z.number(), owner: z.string().optional() }),
   'crop.watered': z.object({ uId: z.number(), sownAt: z.number(), growDay: z.number() }),
   'crop.autowatered': z.object({ updates: z.array(z.object({ uId: z.number(), sownAt: z.number(), growDay: z.number() })) }),
   'crop.harvested': z.object({ uId: z.number() }),

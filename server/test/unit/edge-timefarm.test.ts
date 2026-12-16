@@ -187,7 +187,7 @@ describe('作物生长：雪天/洒水器的时间修正', () => {
 
 // ---------------------------------------------------------------- 风暴损毁与保险
 describe('风暴损毁 / 次日保险', () => {
-  it.fails('玩家真实播种的作物没有 owner 字段：风暴毁掉后次日保险永不赔付', () => {
+    it('播种带 owner：风暴毁掉的作物次日能拿到保险赔付（已修复）', () => {
     const g = 1000;
     const nowBase = 50_000_000;
     const h = harness(g);
@@ -199,19 +199,37 @@ describe('风暴损毁 / 次日保险', () => {
     h.state.globals.set('afDayAnchor', { val: nowBase - (S - 1) * g });
     h.state.globals.set('afLastGameDay', { val: S - 1 });
     pm(h.state, 'u1');
-    // 线上播种记录（ws.ts:1488）与重放记录（apply.ts:64-67）都不写 owner
-    const p = crop(h.state, { uId: victim, plantId: 8, x: 5, y: 5, sownAt: nowBase + g });
-    expect(p.owner).toBeUndefined();
+    // 真实播种路径（ws.ts 的 act plant / apply.ts 的 plant.sown 重放）现在都会写 owner
+    const p = crop(h.state, { uId: victim, plantId: 8, x: 5, y: 5, sownAt: nowBase + g, owner: 'u1' });
+    expect(p.owner).toBe('u1');
 
     advanceGameDay(h.app, nowBase + g); // S：损毁
     expect(worldPlants(h.state).length).toBe(0);
     const rec = h.state.globals.get('afLastStorm') as { val: { day: number; victims: Array<{ uId: number; owner: string }> } };
-    expect(rec.val.victims[0].owner).toBe(''); // calendar.ts:141 String(v.owner ?? '') -> 空串
+    expect(rec.val.victims[0].owner, '损毁名单必须带得上归属').toBe('u1');
 
     advanceGameDay(h.app, nowBase + 2 * g); // S+1：赔付日
-    // calendar.ts:135 `if (v.owner)` 永远为假 -> 保险是死代码
-    expect(h.log.since(0).filter(e => e.type === 'crop.insurance').length).toBe(1);
+    expect(h.log.since(0).filter(e => e.type === 'crop.insurance').length, '保险不再是死代码').toBe(1);
     expect(knapNum(h.state, 'u1')).toBe(10);
+    h.db.close();
+  });
+
+  it.fails('历史无 owner 的老作物被风暴毁掉后仍不会赔付（向后兼容的已知缺口）', () => {
+    const g = 1000;
+    const nowBase = 50_000_000;
+    const h = harness(g);
+    let S = 0;
+    for (let d = 1; d < 400; d++) if (weatherOf(d) === 'storm' && weatherOf(d + 1) !== 'storm') { S = d; break; }
+    let victim = 0;
+    for (let u = 1; u < 500 && !victim; u++) if (isStormVictim(S, u)) victim = u;
+    h.state.globals.set('afDayAnchor', { val: nowBase - (S - 1) * g });
+    h.state.globals.set('afLastGameDay', { val: S - 1 });
+    pm(h.state, 'u1');
+    crop(h.state, { uId: victim, plantId: 8, x: 5, y: 5, sownAt: nowBase + g }); // 老存档形态：无 owner
+    advanceGameDay(h.app, nowBase + g);
+    advanceGameDay(h.app, nowBase + 2 * g);
+    // calendar.ts:133 `if (v.owner)` 为假 -> 不赔付。要补只能靠启动时按位置/时间回填归属。
+    expect(h.log.since(0).filter(e => e.type === 'crop.insurance').length).toBe(1);
     h.db.close();
   });
 

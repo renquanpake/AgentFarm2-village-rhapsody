@@ -27,6 +27,15 @@ export interface SaveGuardLimits {
 
 export const DEFAULT_LIMITS: SaveGuardLimits = { goldStep: 500, itemStep: 20, maxValueBytes: 512 * 1024 };
 
+/**
+ * 客户端 save 里 plantData 允许「新增」的植株上限（服务端从未见过的 uId）。
+ *
+ * 菜地是全村共享桶，客户端 save 原先是整桶覆盖：任一玩家一次 save 就能清空/改写
+ * 所有人的作物（真实存档 slot3 里能看到客户端推的是 plantData_<uid>）。
+ * 改成按归属合并后，新增仍要限量 —— 否则一次 save 塞一万株就是另一种刷法。
+ */
+export const PLANT_SAVE_MAX_NEW = 20;
+
 /** 服务端专属世界桶：客户端 save 一律拒写（这些桶只由服务端逻辑/事件维护） */
 export const SERVER_OWNED_WORLD_KEYS = new Set([
   'socialData', 'claimsData', 'leaseData', 'delegatedData', 'noticeData', 'gossipData',
@@ -61,6 +70,102 @@ export const CLIENT_OWNED_PLAYER_KEYS = new Set(['playerData', 'taskData', 'knap
 export type SaveRejectReason =
   | 'server-owned-world' | 'server-owned-player' | 'unknown-key'
   | 'oversized' | 'gold-step' | 'item-step' | 'teleport' | 'trusted-mode';
+
+interface PlantLike { uId?: number; owner?: string; [k: string]: unknown }
+interface PlantScene { sceneType?: number; plants?: PlantLike[]; [k: string]: unknown }
+interface PlantsDoc { datas?: PlantScene[]; [k: string]: unknown }
+
+export interface PlantMergeStats { kept: number; accepted: number; dropped: number; capped: number }
+
+/**
+ * 菜地清单按归属合并（替代整桶覆盖）。
+ *
+ * 规则：
+ *  1. 客户端**改不动也删不掉**别人的植株（`owner` 存在且不等于发送者）—— 这是本函数存在的理由。
+ *  2. 自己种的植株允许改、也允许删（原版收获/铲除流程走 save 也放行）。
+ *     历史上没有 `owner` 的老植株：允许改（兼容），但**不允许通过 save 删除** ——
+ *     否则「删光无主植株」就成了绕过归属检查的旁路。老植株的自然消失走服务端动作
+ *     （act harvest / 枯萎清理），不依赖客户端 save。
+ *  3. 服务端没见过的 uId 视为新增，总量封顶 `maxNew`，并强制打上发送者 `owner`。
+ *  4. 入参结构异常（datas 不是数组）时整体保留服务端现值，不做任何删改。
+ *
+ * 残余风险（已知、可接受）：没有 owner 的老植株仍可被任何人**改**（改不了、删不掉的是
+ * 已带 owner 的）。随着游戏推进，新播种的植株都会带 owner，这个窗口会自然关闭。
+ */
+export function mergePlantDataSave(
+  current: unknown,
+  incoming: unknown,
+  senderUid: string,
+  maxNew: number = PLANT_SAVE_MAX_NEW,
+): { value: unknown; stats: PlantMergeStats } {
+  const stats: PlantMergeStats = { kept: 0, accepted: 0, dropped: 0, capped: 0 };
+  const cur = (current && typeof current === 'object' ? current : {}) as PlantsDoc;
+  const inc = (incoming && typeof incoming === 'object' ? incoming : {}) as PlantsDoc;
+  // 结构异常：保留服务端现值（fail-closed，绝不让一次畸形 save 清空全村菜地）
+  if (!Array.isArray(inc.datas)) return { value: current, stats };
+
+  const incByScene = new Map<number, PlantLike[]>();
+  for (const d of inc.datas) {
+    if (!d || typeof d !== 'object') continue;
+    const plants = (d as PlantScene).plants;
+    // 结构异常（plants 存在但不是数组）视为「没提这个场景」：保留服务端现状。
+    // 不能当成空清单 —— 那等于一个畸形字段就授权了删除。
+    if (plants !== undefined && !Array.isArray(plants)) continue;
+    incByScene.set(Number(d.sceneType ?? 0), Array.isArray(plants) ? plants : []);
+  }
+
+  let added = 0;
+  const takeNew = (p: PlantLike, id: number): PlantLike | null => {
+    if (added >= maxNew) { stats.capped++; return null; }
+    added++; stats.accepted++;
+    return { ...p, uId: id, owner: senderUid };
+  };
+
+  const mergeScene = (scene: PlantScene, incPlants: PlantLike[]): PlantScene => {
+    const curPlants = Array.isArray(scene.plants) ? scene.plants : [];
+    const incById = new Map<number, PlantLike>();
+    for (const p of incPlants) {
+      const id = Number(p?.uId);
+      if (Number.isFinite(id)) incById.set(id, p);
+    }
+    const merged: PlantLike[] = [];
+    for (const p of curPlants) {
+      const id = Number(p.uId);
+      const fromClient = incById.get(id);
+      incById.delete(id);
+      const owner = String(p.owner ?? '');
+      if (!fromClient) {
+        // 规则 2：只有自己的植株能被 save 删掉；别人/无主的，缺席不等于授权删除
+        if (owner && owner === senderUid) { stats.dropped++; continue; }
+        merged.push(p); stats.kept++; continue;
+      }
+      if (owner && owner !== senderUid) { merged.push(p); stats.kept++; continue; } // 规则 1：别人的植株原样保留
+      merged.push({ ...fromClient, uId: id, owner: owner || senderUid });          // 规则 2：自己的/无主的允许改
+      stats.accepted++;
+    }
+    for (const [id, p] of incById) {                                     // 规则 3：新增限量 + 强制归属
+      const rec = takeNew(p, id);
+      if (rec) merged.push(rec);
+    }
+    return { ...scene, plants: merged };
+  };
+
+  const outDatas: PlantScene[] = (Array.isArray(cur.datas) ? cur.datas : []).map((scene) => {
+    if (!scene || typeof scene !== 'object') return scene;
+    const key = Number(scene.sceneType ?? 0);
+    const incPlants = incByScene.get(key);
+    if (!incPlants) return scene;                                        // 客户端没提这个场景 -> 原样保留
+    incByScene.delete(key);
+    return mergeScene(scene, incPlants);
+  });
+
+  // 客户端独有场景：按新增处理
+  for (const [sceneType, incPlants] of incByScene) {
+    outDatas.push(mergeScene({ sceneType, plants: [] }, incPlants));
+  }
+
+  return { value: { ...cur, datas: outDatas }, stats };
+}
 
 /** 瞬移判定阈值（像素）：同场景相邻两次 save 位移超过此值视为改版客户端瞬移 */
 export const MAX_TELEPORT_DISTANCE_PX = 3000;
@@ -151,6 +256,7 @@ export function guardSaveKey(
   current: unknown,
   limits: SaveGuardLimits = DEFAULT_LIMITS,
   env: Record<string, string | undefined> = process.env,
+  senderUid?: string,
 ): SaveGuardVerdict {
   stats.checked++;
   const trusted = env.AF_TRUST_CLIENT_SAVE === '1' || env.AF_TRUST_CLIENT_SAVE === 'true';
@@ -166,6 +272,20 @@ export function guardSaveKey(
   if (bucket === 'world' && SERVER_OWNED_WORLD_KEYS.has(name)) {
     stats.rejected++; stats.byReason['server-owned-world'] = (stats.byReason['server-owned-world'] || 0) + 1;
     return { allow: false, value: null, reason: 'server-owned-world' };
+  }
+
+  // 菜地清单：全村共享桶，改为按归属合并，禁止整桶覆盖。
+  // 真实存档 slot3 里能看到客户端推的就是 plantData_<uid>（整份清单），原先是 this.world.set 直接替换。
+  // 回滚开关：AF_PLANT_SAVE_MERGE=0 立刻退回旧的整桶覆盖行为。
+  if (bucket === 'world' && name === 'plantData' && senderUid
+      && !(env.AF_PLANT_SAVE_MERGE === '0' || env.AF_PLANT_SAVE_MERGE === 'false')) {
+    const merged = mergePlantDataSave(current, incoming, senderUid);
+    stats.byReason['plant-merged'] = (stats.byReason['plant-merged'] || 0) + 1;
+    return {
+      allow: true,
+      value: merged.value,
+      detail: `plant-merge kept=${merged.stats.kept} accepted=${merged.stats.accepted} capped=${merged.stats.capped}`,
+    };
   }
   if (bucket === 'player' && SERVER_OWNED_PLAYER_KEYS.has(name)) {
     stats.rejected++; stats.byReason['server-owned-player'] = (stats.byReason['server-owned-player'] || 0) + 1;

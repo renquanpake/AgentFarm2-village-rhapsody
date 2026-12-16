@@ -24,11 +24,11 @@
 | 鉴权与沙箱 | `edge-auth.test.ts` | 8 | 0 |
 | 协议与输入校验 | `edge-protocol.test.ts` | 0 | 0 |
 | 经济与市场 | `edge-market.test.ts` | 10 | 9 |
-| 存档与持久化 | `edge-persistence.test.ts` | 2 | 16 |
-| 时间/日程/农业 | `edge-timefarm.test.ts` | 2 | 13 |
+| 存档与持久化 | `edge-persistence.test.ts` | 3 | 16 |
+| 时间/日程/农业 | `edge-timefarm.test.ts` | 3 | 13 |
 | 导航与碰撞 | `edge-navigation.test.ts` | 0 | 13 |
 | 认知与 LLM | `edge-cognition.test.ts` | 0 | 15 |
-| **合计** | 7 个文件 / 216 条用例 | **22** | **66** |
+| **合计** | 9 个测试文件 / 244 条用例 | **24** | **66** |
 
 ---
 
@@ -85,6 +85,30 @@
     → 补登 `WORLD_KEYS`（已用真实 persist→reload 验证读回成功）。
 18. **洒水器对同一株重复结算**：内层循环无去重，被 k 台采水器覆盖就一次推进 k 天。
     → 按植株引用去重。
+
+### 第四批：菜地清单与风暴保险
+
+19. **菜地清单被整桶覆盖**（高危）：`plantData` 是全村共享桶，而客户端推的就是
+    `plantData_<uid>`（真实存档 `slot3` 里可见），服务端 `this.world.set(name, val)` 直接替换。
+    任一玩家一次 save 就能清空或改写全村作物。
+    → `save-guard` 新增 `mergePlantDataSave()`：按 `owner` 判定权限（别人的植株改不动也删不掉）、
+    新增限量 20 株且强制打归属、畸形 payload 保留服务端现状。
+    回滚开关：`AF_PLANT_SAVE_MERGE=0`。广播也改为下发合并后的权威值，避免客户端画面与服务端不一致。
+    测试：`edge-plant-merge.test.ts`（15 条）。
+20. **播种不写 `owner` → 风暴保险是死代码**：`ws.ts` 与 `apply.ts` 建植株时都不带归属，
+    而 `calendar.ts:133` 的 `if (v.owner)` 永远为假，作物被风暴毁掉后永不赔付。
+    → 播种、事件 `plant.sown`、事件重放三处都带上 `owner`；保险开始生效（有专门用例验证真赔付）。
+    残留：历史无 owner 的老作物仍不赔付，已单独用 `it.fails` 钉住。
+
+### 工具层：门 9 从「永远不报警」改成会报警
+
+原判定只有 `events === 0 && MISMATCH` 才 FAIL —— 有事件时无论服务端权威域怎么漂，
+都只打一行「自由桶漂移可接受」，门实际是瞎的。
+→ 新增 `structuredHashParts()`（逐域摘要）+ `/af/replay-status.drifted`，门 9 改为按域判定：
+- 服务端权威域（`claimsData`/`leaseData`/`socialData`/`afTasks`/`agentPos`/`sprinklerData`）漂移 → **FAIL**，与 events 无关；
+- 客户端本来有写权的域默认容忍，`AF_REPLAY_ALLOW_DRIFT` 可覆盖（设空串即任何漂移都 FAIL）；
+- 哈希不一致但无任何域漂移（无法归因）= 分域实现漏域 → **FAIL**。
+判定矩阵已实测：5 种输入 5 种预期退出码，见提交记录。
 
 > 说明：#17 的原始测试本身有缺陷（重载时误传 `init: false`，构造器直接 return 根本没读盘），
 > 属于假阳性。缺陷（登记缺失）是真的，测试已修正并改为真实读盘验证。
@@ -180,11 +204,11 @@
 
 ## 刻意未改动（需要产品决策，不是纯 bug）
 
-1. **`plantData` / `farmData` / `npcData` / `shopData` 仍允许客户端写。**
-   原版 Cocos 客户端会回写这几个桶，而 README 又称「服务器权威模拟」。这两种口径冲突，
-   拦掉可能直接破坏原版种植/商店流程 —— 属于设计取舍，不做单方面改动。
-   后果仍在：任一玩家一次 save 可以清空全服作物。**建议**：确定「服务器权威」后把它们
-   加入 `SERVER_OWNED_WORLD_KEYS`，并让客户端改为只读。
+1. **`farmData` / `npcData` / `shopData` 仍允许客户端整桶写。**
+   `plantData` 已改为按归属合并（见上文 19），但这几个桶仍是整桶覆盖。
+   原版客户端会回写它们，而 README 又称「服务器权威模拟」—— 两种口径冲突，
+   拦掉可能直接破坏原版农田/商店流程。**建议**：先盯 `save.guarded` 计数与线上表现，
+   确认原版到底写不写这些桶，再决定是否照 `plantData` 的路子逐个合并。
 2. **`findAccountByToken` 同时匹配 `agentToken`（等价于玩家会话 token）。**
    具体越权面（管理后台）已通过 `hostTokenOk()` 关闭；彻底拆开需改 42 处调用点，
    回归风险高于收益，暂按已知设计债处理。
