@@ -1,15 +1,51 @@
 #!/usr/bin/env node
-// tools/ui-smoke.mjs —— M1/M2 模块 DOM 冒烟（Node 侧最小 DOM/音频/计时 shim，无浏览器可跑）
-// 覆盖：AFUNI(hud/toast/bindNumber/stagger) + AFFX(setMode 季节映射) + AFATMO(纯函数 tint/LUT) + AFAUD(cues/解锁时机)
-// 全量 Cocos 实机（模块对 cc 的反射注入）归 N2 用户验收；本门只验"纯逻辑 + DOM 挂载"层。
-// 用法：node tools/ui-smoke.mjs（CI 门可挂）
-import { readFileSync } from 'node:fs';
+// tools/ui-smoke.mjs —— 两道门：
+//
+// 阶段 1（Node 侧 shim，无浏览器）：M1/M2 模块逻辑冒烟
+//   覆盖 AFUNI(hud/toast/bindNumber/stagger) + AFFX + AFATMO + AFAUD + 教程条数据驱动。
+//   注意：这一层的 DOM 是 shim 造的，节点数**不代表真机**，只做信息输出，不再用来断言预算。
+//
+// 阶段 2（真机）：真实加载 client/mod 的 agentfarm.js（无头 Chromium），统计**页面常驻顶层节点数**
+//   背景：原实现只比对 kit.js 里手写的 RESIDENT_NODES 常量（自证式门），smoke 从不加载 agentfarm.js，
+//   于是「常驻 DOM ≤ 10」永远绿灯，而审计实测真机 60+。现在改为：
+//     · 用 /usr/bin/chromium（--no-sandbox --disable-dev-shm-usage --enable-unsafe-swiftshader
+//       --use-gl=angle --use-angle=swiftshader）打开一个只含 mod 层脚本的页面；
+//     · mock /af/me + /af/save 让它走到「已登录进游戏」分支（startNetwork 注入全部面板）；
+//     · 数 document.body 的直接子元素（排除 SCRIPT/LINK/STYLE）—— 这就是常驻顶层节点；
+//     · 与 tools/ui-lint.baseline.json 的 residentDom.liveCount 做棘轮比对：
+//         新增节点 / 数量上升 -> 红并点名；数量下降 -> 提示收紧基线。
+//   真机实测（2026-12-16 基线）：顶层常驻 51 个，而 R10.1 预算 = 10 —— 差距是真实欠账，
+//   基线只是把「今天已有的欠账」固定住，让**新增**不能悄悄混进来。
+//
+//   为什么不需要 Cocos 也能跑：agentfarm.js 的 cc.* 调用全部在函数内部且有 typeof 守卫
+//   （没有 Cocos 就静默 no-op），DOM 覆盖层与 Cocos 场景彼此独立；走「已登录」分支只需要 mock
+//   GET /af/me 与 GET /af/save 两个**同步** XHR 接口，其余 /af/* 404 即可（面板各自 catch）。
+//   覆盖范围：DOM 覆盖层（body 直接子元素）。Cocos 场景里的 cc.Node 不是 DOM，不在本门范围。
+//   跑不起来时的最小替代方案（真到了那一步）：静态清单门（ui-lint 第 6 项）仍能守住新增；
+//   再用 tools/shot-client.mjs 对真机截图 + elementFromPoint 人工抽查常驻遮挡。
+//
+// 用法：
+//   node tools/ui-smoke.mjs                  # 全跑（无 chromium 时阶段 2 报 BLOCKED 并 exit 3，不假绿）
+//   node tools/ui-smoke.mjs --no-browser     # 只跑阶段 1
+//   node tools/ui-smoke.mjs --update-baseline  # 把当前真机实测写进 ui-lint.baseline.json
+//   node tools/ui-smoke.mjs --mod <mod 目录>  # 自测用：换一个 mod 源码目录（默认 client/mod）
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import vm from 'node:vm';
+import { createServer } from 'node:http';
 import path from 'node:path';
+import vm from 'node:vm';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const MOD = (p) => readFileSync(path.join(here, '..', 'client', 'mod', p), 'utf8');
+const ROOT = path.resolve(here, '..');
+const argv = process.argv.slice(2);
+const opt = (k, d) => {
+  const i = argv.indexOf('--' + k);
+  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : d;
+};
+const MOD_DIR = path.resolve(opt('mod', path.join(ROOT, 'client', 'mod')));
+const BASELINE_PATH = path.resolve(opt('baseline', path.join(here, 'ui-lint.baseline.json')));
+const UPDATE_BASELINE = argv.includes('--update-baseline');
+const MOD = (p) => readFileSync(path.join(MOD_DIR, p), 'utf8');
 
 // ---------- 最小 DOM shim ----------
 class El {
@@ -196,9 +232,11 @@ ok('HUD ensure：#af-hud + 三分区 + 金币槽 + 历法胶囊',
   !!documentShim.getElementById('af-hud-clock'));
 
 // 常驻 DOM 预算（根+HUD+3分区；toast/dialog 瞬时）
+// shim 只有一个 body 假节点，这里的数字**不代表真机**（真机由阶段 2 无头 Chromium 实测），
+// 所以这里只打印信息，不再用它断言 R10.1 —— 原实现的「≤10」就是这么自证绿的。
 let resident = 0;
 walkAll(documentShim.body, () => { resident++; });
-ok(`常驻 DOM 预算 = ${resident} ≤ 10（R10.1）`, resident <= 10, `实测 ${resident}`);
+console.log(`[info] shim 层节点数 = ${resident}（非真机，仅让下面用例有参照；预算断言见阶段 2）`);
 
 HUD.setClock('📅 第5日 · 夏 · 晴');
 ok('HUD setClock：历法胶囊写入', documentShim.getElementById('af-hud-clock').textContent.includes('第5日'));
@@ -297,14 +335,195 @@ if (TUT) {
   ok('第 6 步可点击', !!agentChip);
   if (agentChip) { agentChip.dispatch('click'); ok('第 6 步点击回调 onStepClick("agent")', clicked === 'agent', String(clicked)); }
 
-  // 常驻 DOM 预算仍达标（教程条 = 1 个常驻根节点）
+  // 教程条节点成本：只记录，不再当预算断言（真机预算见阶段 2）
   let resident2 = 0;
   walkAll(documentShim.body, () => { resident2++; });
-  // 预算明细：#af-ui-root + #af-hud + 3 分区 + toast 容器 + 右下角 Agent 状态胶囊（R10.1 = 10 节点；
-  //            Agent 胶囊为 SPEC-VISUAL-001 Task 4 明确要求的零延迟占位，非可选项）
-  //            + 教程条：条 1 + hd 1 + 标题 1 + 按钮 2 + steps 容器 1 + 7 芯片 + hint 2 + 提示标题 1 + 提示正文 1 = 16
-  ok(`常驻 DOM 预算（含教程条）= ${resident2} ≤ 29（R10.1 10 + 教程条 16）`, resident2 <= 29, `实测 ${resident2}`);
+  console.log(`[info] shim 层节点数（含教程条）= ${resident2}`);
 }
 
 console.log(`----\nui-smoke: ${pass} pass / ${fail} fail`);
-process.exit(fail ? 1 : 0);
+
+// ============================================================
+// 阶段 2：真机常驻 DOM 预算（无头 Chromium 真实加载 agentfarm.js）
+// ============================================================
+const BUDGET = 10; // R10.1
+
+const CHROME = [
+  process.env.AF_CHROME,
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
+].filter(Boolean).find((p) => existsSync(p));
+
+const MEASURE = () => {
+  const kids = [...document.body.children].filter((e) => !['SCRIPT', 'LINK', 'STYLE', 'META'].includes(e.tagName));
+  return {
+    mod: !!window.__AF_MOD__,
+    uiRoot: !!document.getElementById('af-ui-root'),
+    hud: !!document.getElementById('af-hud'),
+    loginGone: !document.getElementById('af-login'),
+    count: kids.length,
+    list: kids.map((e) => (e.id ? '#' + e.id : (typeof e.className === 'string' && e.className.trim() ? '.' + e.className.trim().split(/\s+/)[0] : e.tagName.toLowerCase()))),
+    rootKids: [...(document.getElementById('af-ui-root') || { children: [] }).children].map((e) => (e.id ? '#' + e.id : e.tagName.toLowerCase())),
+    total: document.querySelectorAll('*').length,
+  };
+};
+
+if (argv.includes('--no-browser')) {
+  console.log('[ui-smoke] --no-browser：跳过真机预算门（阶段 2）—— 该门未验证，不算绿');
+  process.exit(fail ? 1 : 0);
+}
+if (!CHROME) {
+  console.error('[ui-smoke] BLOCKED：找不到 Chromium（试过 $AF_CHROME / /usr/bin/chromium）');
+  console.error('  真机常驻 DOM 预算门跑不了 = 这条门没有结论（不是通过）。装 chromium 或设 AF_CHROME 后重跑。');
+  process.exit(3);
+}
+
+let puppeteer;
+try {
+  puppeteer = (await import('puppeteer-core')).default;
+} catch (e) {
+  console.error('[ui-smoke] BLOCKED：tools/node_modules 里没有 puppeteer-core（该脚本必须放 tools/ 下才能解析）');
+  console.error('  ' + (e && e.message));
+  process.exit(3);
+}
+
+const HTML = `<!doctype html><html><head><meta charset="utf-8">
+<link rel="stylesheet" href="/mod/af-ui/tokens.css"/>
+</head><body>
+<script src="/mod/af-ui/kit.js"></script>
+<script src="/mod/af-fx/particles.js"></script>
+<script src="/mod/af-fx/atmosphere.js"></script>
+<script src="/mod/af-audio/audio.js"></script>
+<script src="/mod/agentfarm.js"></script>
+</body></html>`;
+
+// mock 服务：静态托管 mod 层 + 只实现让它「登录进游戏」的两个同步接口
+const server = createServer((req, res) => {
+  const u = req.url.split('?')[0];
+  const json = (o) => { res.writeHead(200, { 'content-type': 'application/json; charset=utf-8' }); res.end(JSON.stringify(o)); };
+  if (u === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(HTML); return; }
+  if (u === '/af/me') return json({ uid: 'ui-smoke', nick: 'ui-smoke' });
+  if (u === '/af/save') return json({ datas: [], _af: {} });
+  if (u.startsWith('/mod/')) {
+    try {
+      const body = readFileSync(path.join(MOD_DIR, u.slice('/mod/'.length)));
+      const ct = u.endsWith('.css') ? 'text/css' : u.endsWith('.js') ? 'text/javascript' : 'application/octet-stream';
+      res.writeHead(200, { 'content-type': ct + '; charset=utf-8' });
+      res.end(body);
+      return;
+    } catch (e) { res.writeHead(404); res.end('nf'); return; }
+  }
+  res.writeHead(404); res.end('nf');
+});
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const port = server.address().port;
+
+
+let browser = null;
+let liveFail = 0;
+try {
+  browser = await puppeteer.launch({
+    executablePath: CHROME,
+    headless: true,
+    args: ['--no-sandbox', '--disable-dev-shm-usage', '--enable-unsafe-swiftshader', '--use-gl=angle', '--use-angle=swiftshader'],
+  });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1440, height: 900 });
+  const pageErrors = [];
+  page.on('pageerror', (e) => pageErrors.push(String(e && e.message).slice(0, 200)));
+  await page.evaluateOnNewDocument(() => {
+    localStorage.setItem('af_token', 'ui-smoke-token');
+    localStorage.setItem('af_uid', 'ui-smoke');
+    localStorage.setItem('af_nick', 'ui-smoke');
+  });
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load', timeout: 30000 });
+
+  // 等「进游戏」→ 再等 onboarding 定时弹层（1.5s）落定 → 等节点数连续 3 次不变
+  let snap = null;
+  for (let i = 0; i < 60; i++) {
+    snap = await page.evaluate(MEASURE);
+    if (snap.mod && snap.uiRoot && snap.loginGone) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+  await new Promise((r) => setTimeout(r, 2500));
+  let stable = 0, lastCount = -1;
+  for (let i = 0; i < 24; i++) {
+    snap = await page.evaluate(MEASURE);
+    if (snap.count === lastCount) stable++; else { stable = 0; lastCount = snap.count; }
+    if (stable >= 3) break;
+    await new Promise((r) => setTimeout(r, 250));
+  }
+
+  const booted = !!(snap && snap.mod && snap.uiRoot && snap.hud && snap.loginGone);
+  if (!booted) {
+    liveFail++;
+    console.error('[ui-smoke] FAIL（阶段 2）：没能真实进入游戏态，常驻节点统计无意义');
+    console.error('  实测：' + JSON.stringify(snap));
+    if (pageErrors.length) console.error('  pageerror: ' + pageErrors.slice(0, 3).join(' | '));
+  } else {
+    const liveList = snap.list;
+    console.log(`[ui-smoke] 真机常驻顶层节点（body 直接子元素，排除 script/style）= ${liveList.length} · 全页元素 ${snap.total}`);
+    console.log(`           目标 R10.1 预算 ≤ ${BUDGET}；#af-ui-root 子节点：${snap.rootKids.join(', ') || '（空）'}`);
+    console.log(`           清单：${liveList.join(' ')}`);
+
+    // 基线（棘轮）：只许降不许升
+    let baseline = { residentDom: {} };
+    if (existsSync(BASELINE_PATH)) {
+      try { baseline = JSON.parse(readFileSync(BASELINE_PATH, 'utf8')); } catch (e) { /* 坏基线下面会报 */ }
+    }
+    const rd = baseline.residentDom || {};
+    const baseLive = rd.liveCount;
+    const baseList = rd.liveSelectors || [];
+
+    if (UPDATE_BASELINE) {
+      rd.liveCount = liveList.length;
+      rd.liveSelectors = liveList.slice().sort();
+      rd.liveUpdatedAt = new Date().toISOString().slice(0, 10);
+      rd.liveBudget = BUDGET;
+      rd.liveViewport = '1440x900';
+      baseline.residentDom = rd;
+      writeFileSync(BASELINE_PATH, JSON.stringify(baseline, null, 2) + '\n');
+      console.log(`[ui-smoke] 基线已更新：residentDom.liveCount = ${liveList.length}（${path.relative(ROOT, BASELINE_PATH)}）`);
+    } else if (baseLive == null) {
+      liveFail++;
+      console.error('[ui-smoke] FAIL（阶段 2）：基线里没有 residentDom.liveCount —— 无法判断是否新增，先跑 --update-baseline 登记一次');
+    } else {
+      const newLive = baseList.length ? liveList.filter((x) => !baseList.includes(x)) : [];
+      const gone = baseList.length ? baseList.filter((x) => !liveList.includes(x)) : [];
+      if (liveList.length > baseLive) {
+        liveFail++;
+        console.error(`[ui-smoke] FAIL（阶段 2）：常驻顶层节点 ${liveList.length} > 基线 ${baseLive}（R10.1 预算 ${BUDGET}；只许降不许升）`);
+        if (newLive.length) for (const x of newLive) console.error(`    + 新增 ${x}`);
+      } else {
+        console.log(`[ui-smoke] OK（阶段 2）：常驻顶层节点 ${liveList.length} ≤ 基线 ${baseLive}（距 R10.1 预算 ${BUDGET} 还差 ${liveList.length - BUDGET} 个存量）`);
+      }
+      if (gone.length) console.log(`           基线里 ${gone.length} 个节点已消失：${gone.slice(0, 8).join(' ')}${gone.length > 8 ? ' …' : ''}（可 --update-baseline 收紧）`);
+      if (liveList.length <= baseLive && liveList.length > BUDGET) {
+        console.log(`           注：超出预算的 ${liveList.length - BUDGET} 个节点是已登记的存量欠账，需要专项回收（拆面板/懒注入）`);
+      }
+    }
+
+    // 与 ui-lint 的静态清单交叉核对（只报差异，不判定：静态解析看不到动态创建）
+    const staticList = rd.selectors || [];
+    if (staticList.length) {
+      const liveSet = new Set(liveList);
+      const staticSet = new Set(staticList);
+      const liveOnly = liveList.filter((x) => !staticSet.has(x));
+      const staticOnly = staticList.filter((x) => !liveSet.has(x));
+      console.log(`[ui-smoke] 静态/真机交叉核对：lint 静态 ${staticList.length} 个 · 真机 ${liveList.length} 个`);
+      if (liveOnly.length) console.log(`           真机有、静态没解析到（${liveOnly.length}）：${liveOnly.slice(0, 10).join(' ')}${liveOnly.length > 10 ? ' …' : ''}`);
+      if (staticOnly.length) console.log(`           静态有、真机没有（${staticOnly.length}，通常是条件注入/已登录态才有）：${staticOnly.slice(0, 10).join(' ')}${staticOnly.length > 10 ? ' …' : ''}`);
+    }
+  }
+  if (pageErrors.length) console.log(`[ui-smoke] WARN：页面抛了 ${pageErrors.length} 个未捕获异常（不归本门判红，但请人看）：${[...new Set(pageErrors)].slice(0, 3).join(' | ')}`);
+} catch (e) {
+  liveFail++;
+  console.error('[ui-smoke] FAIL（阶段 2）：真机预算门执行异常 —— ' + (e && e.message));
+} finally {
+  if (browser) await browser.close().catch(() => {});
+  server.close();
+}
+
+console.log(`----\nui-smoke: 逻辑 ${pass} pass / ${fail} fail · 真机预算门 ${liveFail ? 'FAIL' : 'PASS'}`);
+process.exit(fail || liveFail ? 1 : 0);

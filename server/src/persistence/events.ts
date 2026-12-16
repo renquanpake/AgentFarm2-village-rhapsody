@@ -158,6 +158,27 @@ export class EventLog {
     return r.c;
   }
 
+  /**
+   * 最近一条指定类型的事件（只读）。
+   *
+   * 给 UI 数据面用：节日结算只落一条 `festival.result` 事件（festival.ts:101），
+   * 结算后的分数桶已被清空，玩家想看到「上次谁夺冠/我第几」只能从这里回读。
+   * 缺表/坏 payload 一律返回 null（面板显示空态，不炸路由）。
+   */
+  lastOfType(type: string): GameEvent | null {
+    try {
+      const row = this.db.prepare('SELECT seq, ts, type, actor, payload, seed FROM events WHERE type = ? ORDER BY seq DESC LIMIT 1')
+        .get(type) as { seq: number; ts: number; type: string; actor: string | null; payload: string; seed: number | null } | undefined;
+      if (!row) return null;
+      return {
+        seq: row.seq, ts: row.ts, type: row.type, actor: row.actor,
+        payload: JSON.parse(row.payload) as Record<string, unknown>, seed: row.seed,
+      };
+    } catch {
+      return null;
+    }
+  }
+
   totalSnapshots(): number {
     const r = this.db.prepare('SELECT COUNT(*) AS c FROM snapshots').get() as { c: number };
     return r.c;

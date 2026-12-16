@@ -74,6 +74,8 @@ import { tryClaim, release as releaseClaim, claimsOf as myClaims, holderOf as cl
 import type { AgentPos } from '../types.ts';
 import { observeState } from '../cognition/observe.ts';
 import { notePlayerOp, publishAgentActivityGlobal } from '../cognition/managed.ts';
+import { validateTradePlace, tradeReceipt } from './trade-guard.ts';
+import { nickOf } from './ui-api.ts';
 
 // 模块级共享（与 legacy 等价：shop 价目表启动时算一次）
 let shopCache: { tables: App['tables']; table: Record<number, Array<[number, number]>> } | null = null;
@@ -559,6 +561,23 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
             // 背包超限时保留服务端现值继续下发，保证客户端与服务端账本一致
             if (verdict.value !== null) kvOut.push([key, JSON.stringify(verdict.value)]);
             continue;
+          }
+          // 事件可见性（契约 §7，菜地播下的坑）：世界桶 plantData 是按归属合并的，
+          // 「落在别人犁过的地里」的新增会被静默丢弃。回广播只发给其他玩家
+          // （下方 `if (k !== uid)`），播种者本人永远收不到拒绝，客户端里那株苗还在长。
+          // 这里单独给发送者本人一条回执，按地块主人去重（同一块地种 3 株不说 3 遍）。
+          if (verdict.plantDroppedSow && verdict.plantDroppedSow.length) {
+            const told = new Set<string>();
+            for (const d of verdict.plantDroppedSow) {
+              if (told.has(d.owner)) continue;
+              told.add(d.owner);
+              send({
+                t: 'act_result', action: 'plant', ok: false,
+                msg: `这块地是 ${nickOf(app, d.owner)} 的，不能替他种`,
+                owner: d.owner, gx: d.gx, gy: d.gy,
+              });
+            }
+            log.write('info', 'ws', `[save] 播种回执：${verdict.plantDroppedSow.length} 株落在别人的地里`);
           }
           val = verdict.value;
           // D17 瞬移检测（纯内存会话样本，不落盘）：同场景相邻两次 save 位移超阈值即回落上一次权威坐标
@@ -1401,26 +1420,21 @@ responseType = 'move_started';
               publish(cr.ok ? '撤单' : '撤单失败');
               result = cr.ok ? { ok: true, msg: '已撤单（预留已退还）' } : { ok: false, msg: cr.msg };
             } else {
-              const side = msg.side === 'sell' ? 'sell' : 'buy';
-              const price = Number(msg.price);
-              const qty = Math.max(1, Number(msg.qty || 1));
-              const pr = app.market.place(uid, itemId, side, price, qty);
+              // 资损兜底（契约 §6）：side/qty/price/item 逐项显式校验。
+              // 旧实现把非法 side 静默当 buy、qty 静默纠成 1，两者都会真实成交 ——
+              // 玩家/Agent 收到一句「已挂单 1 手」却看不出参数被改写。现在一律拒单、不成交。
+              const v = validateTradePlace(msg as Record<string, unknown>, app.tables.items);
+              if (!v.ok) { result = { ok: false, msg: v.msg }; continue; }
+              const pr = app.market.place(uid, v.item, v.side, v.price, v.qty);
               if (pr.ok) {
-                taskCount(state, app.tables, uid, 'trade', qty);
-                app.log.append('task.progress', uid, { uid, type: 'trade', n: qty });
-                publish(`${side === 'buy' ? '买入' : '卖出'}订单 ${qty}x 物品${itemId} @ ${price}`);
-                // 行情广播：在线玩家收 tick；agent 端 result 带成交明细
+                taskCount(state, app.tables, uid, 'trade', v.qty);
+                app.log.append('task.progress', uid, { uid, type: 'trade', n: v.qty });
+                publish(`${v.side === 'buy' ? '买入' : '卖出'}订单 ${v.qty}x 物品${v.item} @ ${v.price}`);
+                // 行情广播：在线玩家收 tick；agent 端 result 带逐笔成交明细
                 const last = pr.fills && pr.fills.length ? pr.fills[pr.fills.length - 1] : null;
-                for (const [, p] of state.online) sendTo(p, { t: 'market.tick', item: itemId, last });
-                result = {
-                  ok: true, orderId: pr.orderId, resting: pr.resting, fills: pr.fills?.length ?? 0,
-                  msg: pr.fills?.length
-                    ? `成交 ${pr.fills.length} 笔（价取挂单方）${pr.resting ? `，余 ${pr.resting} 挂簿` : ''}`
-                    : `已挂单 ${pr.resting} 手（订单号 ${pr.orderId}）`,
-                };
-              } else {
-                result = { ok: false, msg: pr.msg };
+                for (const [, p] of state.online) sendTo(p, { t: 'market.tick', item: v.item, last });
               }
+              result = tradeReceipt(pr, v.side);
             }
           } else if (action === 'recycle') {
             // 批4 P2：基础资源消耗出口。木材从「挂单→被买→压背包」的死账变成可回炉的原料。
@@ -1499,7 +1513,16 @@ responseType = 'move_started';
             if (plantAtWorld(state, gx, gy)) { result.msg = '这个格子已经有植物了'; continue; }
             // 不能给别人种地：犁过的地归犁它的人（偷菜仍允许，见 harvest —— 故意不判 owner）
             const _sowBlocked = sowBlockedByOtherOwner(state, gx, gy, uid);
-            if (_sowBlocked) { result = { ok: false, msg: _sowBlocked }; continue; }
+            if (_sowBlocked) {
+              // 用昵称而不是裸 uid：玩家读不懂 u1a2b3c 是谁的地
+              const _plotOwner = String(worldPlots(state).find(pl => pl.x === gx && pl.y === gy)?.owner ?? '');
+              const _ownerNick = _plotOwner ? nickOf(app, _plotOwner) : _plotOwner;
+              result = {
+                ok: false, code: 'sow-other-plot', owner: _plotOwner,
+                msg: _ownerNick ? `这块地是 ${_ownerNick} 的，不能替他种` : _sowBlocked,
+              };
+              continue;
+            }
             knapSub(pm, seedId, 1);
             // owner：植株归属。save-guard 的菜地合并靠它判定「谁能改这一株」，
             // 风暴保险（calendar.ts:133 `if (v.owner)`）也靠它 —— 此前没写，保险是死代码。
@@ -1512,6 +1535,9 @@ responseType = 'move_started';
             app.log.append('item.consumed', uid, { uid, itemId: seedId, num: 1 });
             taskCount(state, app.tables, uid, 'plant');
             app.log.append('task.progress', uid, { uid, type: 'plant', n: 1 });
+            // 事件可见性（契约 §7）：plant 是农业链路里唯一没有 publish 的写操作，
+            // Agent 播种时在场玩家连一句「正在播种」都收不到
+            publish('正在播种' + crop.name);
             result = { ok: true, planted: { crop: crop.name, gx, gy, uid: p.uId }, msg: `种下了${crop.name}（${crop.days} 天后成熟，growDay=${p.growDay}）` };
           } else if (action === 'harvest') {
             const _t = normXYOf(app, msg.x, msg.y);
@@ -1617,6 +1643,8 @@ responseType = 'move_started';
             app.log.append('ore.mined', uid, { uid, itemId: mid, seed: mseed });
             taskCount(state, app.tables, uid, 'mine');
             app.log.append('task.progress', uid, { uid, type: 'mine', n: 1 });
+            // 事件可见性（契约 §7）：act mine 此前同样没有 publish
+            publish('正在挖矿');
             result = { ok: true, mined: { itemId: mid, name: nameOf(app, mid) }, msg: `挖到一块${nameOf(app, mid)}！已放入背包` };
           } else if (action === 'place') {
             const itemId = Number(msg.itemId || msg.item);

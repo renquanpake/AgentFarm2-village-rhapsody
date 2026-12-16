@@ -29,11 +29,386 @@ if (!root) {
   }
   AFUI.root = ensureRoot;
 
+  // ============================================================
+  // 可访问性（A11y）基线：role / tabindex / aria-label / Enter·Space 激活
+  // 审计条目「可访问性语义（aria/role/tabindex）」：此前全仓 aria-* 0 命中，
+  // 右侧 rail 18 个入口、所有 ✕ 关闭都不在 Tab 序列里，键盘用户开不了任何面板。
+  // 做法：只改 AFUI.on 这一个入口（全仓点击绑定 100% 走它），不动 agentfarm.js。
+  // ============================================================
+  const NATIVE_CTL = /^(BUTTON|A|INPUT|SELECT|TEXTAREA|SUMMARY|LABEL|OPTION)$/;
+  const CLOSE_GLYPHS = /^[\u2715\u2716\u00d7\u2573\u2717\u2571\u21a9xX\s]+$/;
+  function isNativeCtl(el) { return NATIVE_CTL.test(String(el.tagName || '').toUpperCase()); }
+
+  function prefersReducedMotion() {
+    try { return !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches); } catch (e) { return false; }
+  }
+  AFUI.prefersReducedMotion = prefersReducedMotion;
+
+  function labelFromContent(el) {
+    const t = String(el.textContent || '').replace(/\s+/g, ' ').trim();
+    if (!t) return el.id ? el.id.replace(/^af-|-btn$/g, '').replace(/-/g, ' ') : '按钮';
+    if (CLOSE_GLYPHS.test(t)) return '关闭';
+    return t.length > 40 ? t.slice(0, 40) + '…' : t;
+  }
+
+  /** 把 <div>/<span> 补成键盘可达按钮；原生控件只打标记不覆盖语义 */
+  function a11yify(el, opts = {}) {
+    if (!el || !el.setAttribute || opts.a11y === false) return;
+    el.setAttribute('data-af-ctl', '1');
+    if (isNativeCtl(el)) {
+      // 原生控件自带 role/tabindex/键盘行为，不覆盖；但要补「没有可读名字」的情况：
+      // 纯符号按钮（✕ / × / 图标字符）读屏只会念「按钮」，这里补成「关闭」。
+      const tag = String(el.tagName).toUpperCase();
+      const t = String(el.textContent || '').trim();
+      if (opts.label) el.setAttribute('aria-label', String(opts.label));
+      else if ((tag === 'BUTTON' || tag === 'A') && !el.getAttribute('aria-label')
+        && !el.getAttribute('aria-labelledby') && (!t || CLOSE_GLYPHS.test(t))) {
+        el.setAttribute('aria-label', labelFromContent(el));
+      }
+      return;
+    }
+    if (!el.getAttribute('role')) el.setAttribute('role', 'button');
+    if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '0');
+    if (opts.label) el.setAttribute('aria-label', String(opts.label));
+    else if (!el.getAttribute('aria-label') && !el.getAttribute('aria-labelledby')) el.setAttribute('aria-label', labelFromContent(el));
+  }
+
   // ---------- 可点元素统一绑定（三态覆盖：hover/active 由 .af-btn 提供；结果反馈 class 由此注入） ----------
+  const FOCUS_SEL = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"]),area[href],iframe';
+  // 可见性判据：display / visibility / hidden / 无盒子。
+  // **故意不看 opacity**：入场动画期间 transition 还没起步，getComputedStyle 会短暂返回
+  // "0"，若把它当「已关闭」，栈与焦点就永远等不到下一次样式变化（dialog 实测踩过）。
+  // 需要「透明但存在 = 未打开」的场景，调用方用 opts.isOpen 自带判据。
+  function isVisible(el) {
+    if (!el || !el.isConnected) return false;
+    if (el.hidden) return false;
+    if (el === document.body) return true;
+    let cs;
+    try { cs = window.getComputedStyle(el); } catch (e) { return true; }
+    if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+    try { return el.getClientRects().length > 0; } catch (e) { return true; }
+  }
+  function focusablesIn(el) {
+    if (!el || !el.querySelectorAll) return [];
+    return Array.prototype.filter.call(el.querySelectorAll(FOCUS_SEL), (n) => isVisible(n) && n.getAttribute('aria-hidden') !== 'true');
+  }
+  AFUI.isVisible = isVisible;
+
+  // ============================================================
+  // 面板注册表：焦点管理 + Esc 栈 + 点外关闭 + 模态互斥
+  // 设计约束（向后兼容）：**不要求调用方改开关函数名**。registerPanel 挂一个
+  // MutationObserver 看真实可见性（display/class/hidden 任一变化都算），所以
+  // 现有 `panel.style.display='flex' | 'none'` 写法原样可用，焦点与栈自动跟进。
+  // ============================================================
+  const panels = new Map();   // id -> entry
+  const openStack = [];       // 打开顺序（末尾 = 最顶层）
+  let lastTrigger = null;     // 最近一次通过 AFUI.on 激活的元素（焦点还原兜底）
+  let panelSeq = 0, dialogSeq = 0, globalsInstalled = false;
+
+  function panelOf(node) {
+    if (!node) return null;
+    for (const e of panels.values()) { if (e.el && e.el.contains && e.el.contains(node)) return e; }
+    return null;
+  }
+
+  function focusInto(entry) {
+    const el = entry.el;
+    let target = null;
+    const fi = entry.opts.initialFocus;
+    if (typeof fi === 'string') target = el.querySelector(fi);
+    else if (fi && typeof fi.focus === 'function') target = fi;
+    if (!target) target = focusablesIn(el)[0] || null;
+    if (!target) {
+      // 面板本身没有可聚焦子节点：给它一个 -1 的 tabindex 作为焦点落点（不进 Tab 序列）
+      if (!el.hasAttribute('tabindex')) el.setAttribute('tabindex', '-1');
+      target = el;
+    }
+    try { target.focus({ preventScroll: true }); } catch (e) { try { target.focus(); } catch (e2) { /* ignore */ } }
+  }
+
+  function restoreFocus(entry) {
+    if (entry.opts.restore === false) return;
+    const active = document.activeElement;
+    const stillInside = active === null || active === document.body || entry.el.contains(active);
+    if (!stillInside) return; // 用户已经点到别处，不抢焦点
+    const t = entry.trigger || lastTrigger;
+    if (t && t.isConnected && typeof t.focus === 'function') {
+      try { t.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    }
+  }
+
+  function unmountMask(entry) {
+    if (entry.mask && entry.mask.parentNode) entry.mask.parentNode.removeChild(entry.mask);
+    entry.mask = null;
+  }
+
+  function mountMask(entry) {
+    if (entry.opts.mask === false) return null;
+    if (entry.mask && entry.mask.parentNode) return entry.mask;
+    const m = document.createElement('div');
+    m.className = 'af-modal-mask';
+    // 遮罩必须在面板之下、其它面板之上：取面板自身 z-index 的下一档
+    const z = parseInt(window.getComputedStyle(entry.el).zIndex, 10);
+    m.style.cssText = 'position:fixed;inset:0;background:var(--af-c-overlay);pointer-events:auto;z-index:'
+      + (isFinite(z) ? String(z - 1) : 'var(--af-z-mask,100150)') + ';';
+    const host = (entry.el.parentNode && entry.el.parentNode.nodeType === 1) ? entry.el.parentNode : document.body;
+    host.insertBefore(m, entry.el);
+    entry.mask = m;
+    return m;
+  }
+
+  function markOpen(entry) {
+    entry.suppressed = false;
+    if (entry.opts.closeOthers) AFUI.closeOthers(entry.id);
+    const active = document.activeElement;
+    if (active && active !== document.body && !entry.el.contains(active) && active.focus) entry.trigger = active;
+    else if (lastTrigger && !entry.el.contains(lastTrigger)) entry.trigger = lastTrigger;
+    // 语义：只有当面板能取到「名字」时才标 dialog（无名的 dialog 对读屏是噪音，宁可不动）。
+    // 名字来源优先级：opts.label → 面板标题（.hd b / .hd / h1-h4）→ 已存在的 aria-label。
+    if (entry.opts.role !== false && !entry.el.getAttribute('role')) {
+      const heading = entry.el.querySelector('.hd b, .hd, h1, h2, h3, h4');
+      const name = entry.opts.label || (heading && heading.textContent ? heading.textContent.trim().slice(0, 30) : '')
+        || entry.el.getAttribute('aria-label') || '';
+      // 模态兜底用 id 命名（无名 dialog 更糟）；非模态没有名字就完全不标 role，避免噪音
+      const finalName = name || (entry.opts.modal !== false ? entry.el.id : '');
+      if (finalName) {
+        entry.el.setAttribute('role', 'dialog');
+        entry.el.setAttribute('aria-label', finalName);
+      }
+      if (entry.opts.modal !== false) entry.el.setAttribute('aria-modal', 'true');
+    }
+    if (entry.opts.modal !== false) mountMask(entry);
+    const i = openStack.indexOf(entry);
+    if (i >= 0) openStack.splice(i, 1);
+    openStack.push(entry);
+    if (entry.opts.focus !== false) focusInto(entry);
+    if (typeof entry.opts.onOpen === 'function') { try { entry.opts.onOpen(entry); } catch (e) { /* ignore */ } }
+  }
+
+  function markClosed(entry) {
+    unmountMask(entry);
+    const i = openStack.indexOf(entry);
+    if (i >= 0) openStack.splice(i, 1);
+    restoreFocus(entry);
+    if (typeof entry.opts.onClose === 'function') { try { entry.opts.onClose(entry); } catch (e) { /* ignore */ } }
+  }
+
+  function syncEntry(entry) {
+    const now = isVisible(entry.el);
+    if (entry.suppressed) {
+      if (!now) { entry.suppressed = false; entry.open = false; }
+      return;
+    }
+    if (now === entry.open) return;
+    entry.open = now;
+    if (now) markOpen(entry);
+    else markClosed(entry);
+  }
+
+  function doClose(entry) {
+    if (!entry) return 0;
+    entry.suppressed = true;
+    entry.open = false;
+    try { if (typeof entry.opts.close === 'function') entry.opts.close(); } catch (e) { console.warn('[AFUI.close]', e && e.message); }
+    unmountMask(entry);
+    const i = openStack.indexOf(entry);
+    if (i >= 0) openStack.splice(i, 1);
+    restoreFocus(entry);
+    if (typeof entry.opts.onClose === 'function') { try { entry.opts.onClose(entry); } catch (e) { /* ignore */ } }
+    return 1;
+  }
+
+  function handleOf(entry) {
+    const h = {
+      id: entry.id,
+      el: entry.el,
+      get isOpen() { return entry.open; },
+      open(trigger) { if (trigger) entry.trigger = trigger; entry.suppressed = false; if (typeof entry.opts.open === 'function') entry.opts.open(); syncEntry(entry); return h; },
+      close() { doClose(entry); return h; },
+      toggle() { if (entry.open) h.close(); else h.open(); return h; },
+      focus() { focusInto(entry); return h; },
+      unregister() {
+        try { if (entry.observer) entry.observer.disconnect(); } catch (e) { /* ignore */ }
+        unmountMask(entry);
+        const i = openStack.indexOf(entry); if (i >= 0) openStack.splice(i, 1);
+        panels.delete(entry.id);
+      },
+    };
+    return h;
+  }
+
+  function ensureEntry(target, opts = {}) {
+    if (target && typeof target === 'object' && target.nodeType === 1) {
+      const h = AFUI.registerPanel(target, opts);
+      return h ? h._entry : null;
+    }
+    if (target && typeof target === 'object' && target.el) { // 已注册的 handle
+      return panels.get(target.id) || null;
+    }
+    if (typeof target === 'string') {
+      const e = panels.get(target);
+      if (e) return e;
+      const el = document.getElementById(target);
+      if (!el) return null;
+      const h = AFUI.registerPanel(el, Object.assign({ id: target }, opts));
+      return h ? h._entry : null;
+    }
+    return null;
+  }
+
+  /**
+   * 注册面板（只做加法；不改变现有开关函数名）
+   * @param {Element|string} el 面板根节点或 id
+   * @param {object} opts
+   *   close/open      已有开关函数（缺省 display:none / display:flex）
+   *   modal           模态（默认 false；模态 = 遮罩 + Tab 循环 + 默认互斥）
+   *   esc             参与全局 Esc 栈（默认 true）
+   *   outside         点面板外即关（默认 true，模态下的「遮罩点击关闭」同源）
+   *   closeOthers     打开时关掉其它面板（模态默认 true）
+   *   focus           打开时把焦点移入（默认 true）
+   *   restore         关闭时把焦点还给触发元素（默认 true）
+   *   trap            Tab 循环（默认 = modal）
+   *   label/role      可访问性覆盖
+   */
+  AFUI.registerPanel = function (el, opts = {}) {
+    if (typeof el === 'string') el = document.getElementById(el);
+    if (!el || el.nodeType !== 1) return null;
+    const id = opts.id || el.id || ('af-panel-' + (++panelSeq));
+    let entry = panels.get(id);
+    if (entry) { entry.opts = Object.assign({}, entry.opts, opts); return handleOf(entry); }
+    entry = {
+      id,
+      el,
+      opts: Object.assign({ modal: false, esc: true, outside: true, focus: true, restore: true }, opts),
+      open: false,
+      trigger: null,
+      mask: null,
+      suppressed: false,
+      observer: null,
+    };
+    if (entry.opts.trap === undefined) entry.opts.trap = entry.opts.modal !== false;
+    if (!entry.opts.close) entry.opts.close = () => { el.style.display = 'none'; };
+    if (!entry.opts.open) entry.opts.open = () => { el.style.display = entry.opts.openDisplay || 'flex'; };
+    if (!entry.el.getAttribute('role') && !isNativeCtl(entry.el)) entry.el.setAttribute('data-af-panel', '1');
+    panels.set(id, entry);
+    const h = handleOf(entry);
+    h._entry = entry;
+    entry._handle = h;
+    try {
+      entry.observer = new MutationObserver(() => syncEntry(entry));
+      entry.observer.observe(el, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+    } catch (e) { /* 无 MutationObserver：退化为显式 open()/close() */ }
+    syncEntry(entry);
+    // 首帧兜底：元素刚插入时可能还没算出盒子（字体/布局未完成），下一帧再核一次
+    if (!entry.open) requestAnimationFrame(() => syncEntry(entry));
+    return h;
+  };
+  AFUI.panel = function (id) { const e = panels.get(id); return e ? (e._handle || handleOf(e)) : null; };
+  AFUI.panels = function () { return Array.from(panels.keys()); };
+
+  /** 打开模态（遮罩 + 焦点 + Tab 循环 + Esc + 互斥）：target 可为元素 / 已注册 id / 新建元素 */
+  AFUI.openModal = function (target, opts = {}) {
+    const o = Object.assign({ modal: true, closeOthers: true, trap: true, esc: true, outside: true }, opts);
+    const entry = ensureEntry(target, o);
+    if (!entry) return null;
+    entry.opts = Object.assign(entry.opts, o);
+    if (entry.opts.closeOthers) AFUI.closeOthers(entry.id);
+    entry.suppressed = false;
+    if (typeof entry.opts.open === 'function') entry.opts.open();
+    if (entry.open) markOpen(entry); else syncEntry(entry);
+    if (!entry.open) requestAnimationFrame(() => syncEntry(entry)); // 异步/带动画的 open 兜底
+    return entry._handle || handleOf(entry);
+  };
+
+  /** 关闭模态：target 省略时关最顶层 */
+  AFUI.closeModal = function (target) {
+    let entry = null;
+    if (target && target.nodeType === 1) entry = panelOf(target);
+    else if (typeof target === 'string') entry = panels.get(target);
+    else if (target && target.id && panels.get(target.id)) entry = panels.get(target.id);
+    if (!entry) entry = openStack[openStack.length - 1] || null;
+    if (!entry) return 0;
+    return doClose(entry);
+  };
+
+  /** 模态互斥：关掉除 id 之外的所有已注册面板（返回关闭数量） */
+  let inSyncAll = false;
+  function syncAll() {
+    if (inSyncAll) return;
+    inSyncAll = true;
+    try { for (const e of panels.values()) syncEntry(e); } finally { inSyncAll = false; }
+  }
+
+  AFUI.closeOthers = function (id) {
+    const keep = (id && typeof id === 'object') ? id.id : id;
+    syncAll(); // MutationObserver 是微任务：同一 tick 内刚 show 出来的面板也要算进栈
+    let n = 0;
+    for (const e of openStack.slice()) {
+      if (e.id === keep) continue;
+      if (e.opts.exclusive === false) continue;
+      doClose(e); n++;
+    }
+    return n;
+  };
+  AFUI.closeAll = function () { return AFUI.closeOthers(null); };
+  AFUI.openPanels = function () { return openStack.map((e) => e.id); };
+
+  /** 批量接管：把页面上现有的 [data-af-panel] 元素注册进 AFUI（不改它们的开关代码） */
+  AFUI.adoptPanels = function (selector = '[data-af-panel]', baseOpts = {}) {
+    const out = [];
+    Array.prototype.forEach.call(document.querySelectorAll(selector), (el) => {
+      out.push(AFUI.registerPanel(el, baseOpts));
+    });
+    return out;
+  };
+
+  // ---------- 全局键盘/指针（单一入口，避免每个面板各挂一份） ----------
+  function onGlobalKeyDown(e) {
+    if (e.key === 'Tab') {
+      const top = openStack[openStack.length - 1];
+      if (!top || !top.opts.trap) return;
+      const list = focusablesIn(top.el);
+      if (!list.length) { e.preventDefault(); focusInto(top); return; }
+      const first = list[0], last = list[list.length - 1], cur = document.activeElement;
+      if (!top.el.contains(cur)) { e.preventDefault(); try { first.focus(); } catch (err) { /* ignore */ } return; }
+      if (!e.shiftKey && cur === last) { e.preventDefault(); try { first.focus(); } catch (err) { /* ignore */ } }
+      else if (e.shiftKey && (cur === first || cur === top.el)) { e.preventDefault(); try { last.focus(); } catch (err) { /* ignore */ } }
+      return;
+    }
+    if (e.key !== 'Escape' && e.key !== 'Esc') return;
+    if (e.defaultPrevented) return;
+    const top = openStack[openStack.length - 1];
+    if (!top || top.opts.esc === false) return; // 栈为空 → 完全不干预（保留 agentfarm 既有 Esc 处理器）
+    e.preventDefault();
+    e.stopPropagation();                          // 防止调用方自己的 Esc 处理器二次关闭别的面板
+    doClose(top);
+  }
+
+  function onGlobalPointerDown(e) {
+    if (!openStack.length) return;
+    const top = openStack[openStack.length - 1];
+    if (!top || top.opts.outside === false) return;
+    const t = e.target;
+    if (!t || top.el.contains(t)) return;
+    doClose(top);
+  }
+
+  function installGlobals() {
+    if (globalsInstalled) return;
+    globalsInstalled = true;
+    document.addEventListener('keydown', onGlobalKeyDown, true);
+    document.addEventListener('pointerdown', onGlobalPointerDown, true);
+  }
+
   AFUI.on = function (el, handler, opts = {}) {
     if (!el || !el.addEventListener) return;
     if (opts.cls !== false && el.classList && !el.classList.contains('af-btn')) el.classList.add('af-btn');
-    el.addEventListener('click', (e) => {
+    a11yify(el, opts);
+    installGlobals();
+
+    function activate(e) {
+      // 触发元素用于焦点还原：面板内部的控件不算「触发元素」
+      if (!panelOf(el)) lastTrigger = el;
       try {
         const out = handler(e);
         if (out && typeof out === 'object' && (out.ok === true || out.ok === false) && el.classList) {
@@ -42,7 +417,19 @@ if (!root) {
           setTimeout(() => el.classList.remove('af-res-ok', 'af-res-err'), opts.resultMs ?? 400);
         }
       } catch (err) { console.warn('[AFUI.on]', err && err.message); }
-    });
+    }
+
+    el.addEventListener('click', activate);
+    // 非原生控件补 Enter/Space 激活（原生 button 浏览器已自带，重复绑定会双触发）
+    if (!isNativeCtl(el) && opts.keys !== false) {
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ' || e.key === 'Spacebar') {
+          e.preventDefault();
+          if (e.repeat) return;
+          activate(e);
+        }
+      });
+    }
   };
 
   // ---------- 数值滚动（R2.2：300-600ms tween） ----------
@@ -58,6 +445,7 @@ if (!root) {
       set(v) {
         target = v;
         if (shown === v) return;
+        if (prefersReducedMotion()) { shown = v; render(v); return; } // 前庭敏感：不做滚动，直接落值
         if (!numEls.has(el)) {
           numEls.set(el, { cancel: null });
           wrap.classList.add('af-num');
@@ -103,23 +491,27 @@ if (!root) {
     if (type === 'coin') t.style.borderLeft = '4px solid var(--af-c-gold)';
     t.textContent = msg;
     toastBox.appendChild(t);
-    requestAnimationFrame(() => { t.style.opacity = '1'; t.style.transform = 'translateY(0)'; });
+    if (prefersReducedMotion()) { t.style.opacity = '1'; t.style.transform = 'none'; } // 动效分级：只保留淡出
+    else requestAnimationFrame(() => { t.style.opacity = '1'; t.style.transform = 'translateY(0)'; });
     setTimeout(() => {
       t.style.opacity = '0';
-      t.style.transform = 'translateY(-8px)';
+      t.style.transform = prefersReducedMotion() ? 'none' : 'translateY(-8px)';
       setTimeout(() => { if (t.parentNode) t.parentNode.removeChild(t); }, 300);
     }, ttl);
   };
 
   // ---------- dialog（R3.2/R3.3：羊皮纸+木框，scale 0.92→1 overshoot） ----------
+  // 2026-12-16 二轮：dialog 以前没有 Esc、没有点遮罩以外区域的关闭、没有焦点管理、
+  // 也不进 Tab 序列。现在改成 AFUI.registerPanel 的模态登记（遮罩 + 焦点 + Tab 循环 + Esc），
+  // 对外签名 AFUI.dialog(title, body, actions) 一字未改。
   AFUI.dialog = function (title, body, actions) {
     const r = ensureRoot();
     const box = document.createElement('div');
-    box.className = 'af-dialog';
+    box.className = 'af-dialog af-modal-mask';
     box.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--af-c-overlay);z-index:var(--af-z-modal,100200);pointer-events:auto;';
     const card = document.createElement('div');
     card.className = 'af-panel';
-    card.style.cssText = 'min-width:280px;max-width:420px;transform:scale(0.92);opacity:0;transition:transform var(--af-d-fast) var(--af-m-pop),opacity var(--af-d-fast) var(--af-m-in);';
+    card.style.cssText = 'min-width:280px;max-width:min(420px, calc(100vw - 24px));transform:scale(0.92);opacity:0;transition:transform var(--af-d-fast) var(--af-m-pop),opacity var(--af-d-fast) var(--af-m-in);';
     const h = document.createElement('div');
     h.textContent = title || '';
     h.style.cssText = 'font:600 var(--af-font-size-lg) var(--af-font-px);color:var(--af-c-ink);margin-bottom:var(--af-s-2);';
@@ -127,6 +519,16 @@ if (!root) {
     b.style.cssText = 'color:var(--af-c-ink-soft);line-height:1.5;white-space:pre-line;';
     b.textContent = String(body || '');
     card.appendChild(h); card.appendChild(b);
+    let handle = null;
+    function close() {
+      if (handle) handle.close(); else if (box.parentNode) box.parentNode.removeChild(box);
+    }
+    function closeAnim() {
+      if (prefersReducedMotion()) { if (box.parentNode) box.parentNode.removeChild(box); return; }
+      card.style.transform = 'scale(0.94)';
+      card.style.opacity = '0';
+      setTimeout(() => { if (box.parentNode) box.parentNode.removeChild(box); }, 220);
+    }
     if (actions && actions.length) {
       const row = document.createElement('div');
       row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:var(--af-s-3);';
@@ -141,19 +543,32 @@ if (!root) {
     }
     box.appendChild(card);
     r.appendChild(box);
-    requestAnimationFrame(() => { card.style.transform = 'scale(1)'; card.style.opacity = '1'; });
-    function close() {
-      card.style.transform = 'scale(0.94)';
-      card.style.opacity = '0';
-      setTimeout(() => { if (box.parentNode) box.parentNode.removeChild(box); }, 220);
-    }
+    // 语义先行：不等入场动画的 rAF，dialog 一出现就应该能被读屏/键盘识别
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', String(title || '提示'));
+    // 遮罩点击关闭由 registerPanel 的 outside 统一处理；这里把遮罩动作收敛到同一个 close
+    handle = AFUI.registerPanel(card, {
+      id: 'af-dialog-' + (++dialogSeq),
+      modal: true,
+      label: title || '提示',
+      close: closeAnim,
+      onClose: () => { try { if (handle && handle.unregister) handle.unregister(); } catch (e) { /* ignore */ } },
+    });
+    if (prefersReducedMotion()) { card.style.transform = 'scale(1)'; card.style.opacity = '1'; }
+    else requestAnimationFrame(() => { card.style.transform = 'scale(1)'; card.style.opacity = '1'; });
     box.addEventListener('click', (e) => { if (e.target === box) close(); });
+    return { close, el: card };
   };
 
   // ---------- stagger（R4.5：30-60ms 逐项入场） ----------
   AFUI.stagger = function (el, stepMs = 45) {
     if (!el) return;
     const items = Array.from(el.children);
+    if (prefersReducedMotion()) {
+      items.forEach((c) => { c.style.opacity = '1'; c.style.transform = 'none'; c.style.transition = 'none'; });
+      return;
+    }
     items.forEach((c, i) => {
       c.style.opacity = '0';
       c.style.transform = 'translateY(6px)';
@@ -259,9 +674,9 @@ hudRoot.appendChild(tl); hudRoot.appendChild(tr); hudRoot.appendChild(br);
     const st = document.createElement('style');
     st.textContent = `
       #af-tut-bar { position: fixed; left: 50%; transform: translateX(-50%); top: 64px; width: 300px; max-width: 60vw; z-index: var(--af-z-panel,100000);
-        background: var(--af-c-panel-deep); border: 1px solid var(--af-c-wood); border-radius: 10px;
+        background: var(--af-c-panel-deep); border: 1px solid var(--af-c-wood); border-radius: var(--af-r-5);
         box-shadow: 0 6px 22px var(--af-c-black-70); color: var(--af-c-text); pointer-events: auto;
-        font: 12px "Microsoft YaHei", sans-serif; padding: 9px 10px; }
+        font: var(--af-font-size-xs)/1.5 var(--af-font-px); padding: 9px 10px; }
       #af-tut-bar .hd { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 7px; }
       #af-tut-bar .hd b { color: var(--af-c-gold); font-size: 13px; }
       #af-tut-bar .hd .acts { display: flex; gap: 5px; }
@@ -350,4 +765,109 @@ hudRoot.appendChild(tl); hudRoot.appendChild(tr); hudRoot.appendChild(br);
     replay() { try { localStorage.removeItem(TUT_SKIP_KEY); } catch (e) { /* ignore */ } if (tutBar) tutBar.style.display = 'block'; },
   };
   AFUI.tutorial = tutorial;
+
+  // ============================================================
+  // 右侧按钮列自适应（审计：右侧 18 个按钮从 top:46 排到 top:590，600px 高视口上
+  // 最后一个 590+26=616 已出屏，玩家看到的入口随分辨率随机缺失；且这些按钮的 top
+  // 是内联样式，@media 无法覆盖 → 只能由 JS 在窄视口把内联定位清掉、收拢成可滚动竖列）。
+  // 宽屏自动还原。窄屏判据：innerHeight < 660 或 innerWidth < 720。
+  // 关掉：localStorage['af.rail.auto']='0' 或 AFUI.rail.enabled = false
+  // ============================================================
+  const RAIL_IDS = [
+    'af-agent-btn', 'af-interrupt-btn', 'af-resume-btn', 'af-diary-btn', 'af-card-btn',
+    'af-market-btn', 'af-roster-btn', 'af-craft-btn', 'af-notice-btn', 'af-npc-btn',
+    'af-delegate-btn', 'af-claim-btn', 'af-report-btn', 'af-help-btn', 'af-settings-btn',
+    'af-poi-btn', 'af-bigmap-btn', 'af-relay-btn', 'af-wxdm-btn',
+  ];
+  const RAIL_GROUPS = ['af-map-layers'];
+  const railState = { col: null, saved: new Map(), compacted: false, timer: 0, auto: true };
+
+  function railCompact() {
+    if (railState.compacted && railState.col && railState.col.isConnected) return railState.col;
+    const els = [];
+    for (const id of RAIL_IDS.concat(RAIL_GROUPS)) {
+      const el = document.getElementById(id);
+      if (el) els.push(el);
+    }
+    if (els.length < 4) return null; // 面板还没注入：下一轮 sync 再说
+    const col = document.createElement('div');
+    col.id = 'af-rail-col';
+    col.className = 'af-rail';
+    col.setAttribute('role', 'toolbar');
+    col.setAttribute('aria-label', '功能入口');
+    col.style.cssText = 'position:fixed;right:8px;top:44px;z-index:var(--af-z-rail,99990);display:flex;flex-direction:column;'
+      + 'gap:6px;max-height:calc(100vh - 120px);overflow-y:auto;overscroll-behavior:contain;pointer-events:auto;padding:2px;';
+    document.body.appendChild(col);
+    for (const el of els) {
+      railState.saved.set(el, el.style.cssText || '');
+      el.style.position = 'static';
+      el.style.top = 'auto';
+      el.style.right = 'auto';
+      el.style.left = 'auto';
+      el.style.bottom = 'auto';
+      el.style.marginLeft = 'auto';
+      el.style.flex = '0 0 auto';
+      col.appendChild(el);
+    }
+    railState.col = col;
+    railState.compacted = true;
+    return col;
+  }
+
+  function railExpand() {
+    if (!railState.compacted) return;
+    for (const [el, css] of railState.saved) {
+      el.style.cssText = css;               // 原样还原内联定位
+      if (el.parentNode !== document.body) document.body.appendChild(el);
+    }
+    railState.saved.clear();
+    if (railState.col && railState.col.parentNode) railState.col.parentNode.removeChild(railState.col);
+    railState.col = null;
+    railState.compacted = false;
+  }
+
+  function railSync() {
+    if (!railState.auto) return;
+    try {
+      const narrow = window.innerHeight < 660 || window.innerWidth < 720;
+      if (narrow) railCompact(); else railExpand();
+    } catch (e) { console.warn('[AFUI.rail]', e && e.message); }
+  }
+
+  AFUI.rail = {
+    ids: RAIL_IDS,
+    groups: RAIL_GROUPS,
+    get compacted() { return railState.compacted; },
+    get enabled() { return railState.auto; },
+    set enabled(v) { railState.auto = !!v; if (!v) railExpand(); },
+    compact: railCompact,
+    expand: railExpand,
+    sync: railSync,
+  };
+
+  // ---------- 引导：全局监听立即安装；rail 自动收拢等 body 就绪 ----------
+  try {
+    installGlobals();
+    const bootRail = () => {
+      // 面板由 agentfarm 在游戏初始化后才注入 —— 用 body 的 childList 变化等它们出现，
+      // 出现即同步一次并解绑（不轮询、不常驻定时器）。之后只靠 resize 触发。
+      let mo = null;
+      const resolved = () => !!document.getElementById('af-agent-btn');
+      const trySync = () => {
+        railSync();
+        if (resolved()) { try { if (mo) mo.disconnect(); } catch (e) { /* ignore */ } }
+      };
+      trySync();
+      try {
+        mo = new MutationObserver(trySync);
+        mo.observe(document.body, { childList: true });
+      } catch (e) { /* 无 MutationObserver：只用 resize */ }
+      window.addEventListener('resize', () => {
+        clearTimeout(railState.timer);
+        railState.timer = setTimeout(railSync, 120);
+      });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', bootRail, { once: true });
+    else bootRail();
+  } catch (e) { /* 隔离：AFUI 初始化失败不影响游戏 */ }
 })();

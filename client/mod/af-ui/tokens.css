@@ -12,10 +12,17 @@
   --af-c-panel-deep: #262c34;  /* 面板深阶（合并 #20242a/#20262e/#26303a/#2a3038/#2c3138/#2c333c/#262c34） */
   --af-c-edge: #48535f;        /* 描边/分隔（合并 #48535f） */
   --af-c-text: #cfd8dc;       /* 主文字（合并 #c8d0da/#cfd8dc/#dde3ea） */
-  /* 次级文字：原 #8a94a0 在面板 #3a4450 上对比只有 3.22，低于 WCAG AA 4.5，
-     而它是时间戳/提示/描述/关闭键的主用色（多为 11px 小字）。提到 #a8b2be 后
-     在 #3a4450 上 4.61、在 #262c34 上 6.55，两档背景都达标。 */
-  --af-c-text-dim: #a8b2be;   /* 次级文字（合并 #9aa4b0/#8a94a0/#7a8490/#6b7684/#777/#888） */
+  /* 次级文字：本 token 是时间戳/提示/描述/关闭键的主用色，绝大多数落在 11px 小字。
+     【二轮修复 2026-12-16】三档演进，均按 WCAG 相对亮度公式实测：
+       原值  #8a94a0  在面板 #3a4450 上 3.22（< 4.5，AA 不达标，审计 3.22 即此值）
+       一轮  #a8b2be  在 #3a4450 上 4.61（刚好压线，11px 小字下容错为零）
+       现值  #b9c3ce  在 #3a4450 上 5.54、在深面板 #262c34 上 7.88、在主背景 #1a1f26 上 9.28
+     对比度算式（WCAG 2.x）：ratio = (L_light + 0.05) / (L_dark + 0.05)，
+       L = 0.2126*R + 0.7152*G + 0.0722*B，每通道 c<=0.03928 ? c/12.92 : ((c+0.055)/1.055)^2.4（c 已归一到 0..1）
+       L(#b9c3ce)=0.5380，L(#3a4450)=0.0561 → (0.5380+0.05)/(0.0561+0.05)=5.54
+     取 5.54 而不是刚好 4.5：11px 园体字在非 Retina 屏上有抗锯齿损失，预留 ~20% 余量。
+     注：本 token 仅用于暗底面板，纸面 (#e8e0cc) 上不可用（1.36），纸面另走 --af-c-ink-soft。 */
+  --af-c-text-dim: #b9c3ce;   /* 次级文字（合并 #9aa4b0/#8a94a0/#7a8490/#6b7684/#777/#888） */
   --af-c-gold: #ffd97a;       /* 金色强调（合并 #ffd97a/#ffe27a/#ffd27a） */
   --af-c-amber: #e0a63c;     /* 琥珀（合并 #f0b64c/#f0b850/#ef9a3c/#e48a2c/#f7a845/#d97e24） */
   --af-c-wood: #7a6a4a;      /* 木色（合并 #7a6a4a/#b5a06e/#6b4a3a） */
@@ -59,13 +66,28 @@
   --af-c-glow-gold-strong: rgba(255, 217, 122, 0.14);
   --af-c-white-04: rgba(255, 255, 255, 0.04);
   --af-c-white-70: rgba(255, 255, 255, 0.7);
-  /* ---------- 字体（R1.1/R1.4：像素圆体优先，资产缺失回落系统栈） ---------- */
-  --af-font-px: 'Zpix', 'Fusion Pixel', 'MiSans', 'PingFang SC', 'Microsoft YaHei', system-ui, sans-serif;
+  /* ---------- 字体（R1.1/R1.4：像素圆体优先，资产缺失回落系统栈） ----------
+     二轮：字面字体名（微软雅黑）从 af-ui 全部移除（审计 13 处：kit.js 教程条 1 处 + agentfarm.js 12 处）。
+     字体族只允许出现在本文件这两个 token 里：--af-font-system 是系统回落栈，
+     --af-font-px 是产品主字体栈。Windows 下 system-ui/'Segoe UI' 会由系统自动回落中文字体，
+     不再需要把某一家中文字体写死在栈里。 */
+  --af-font-system: 'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --af-font-px: 'Zpix', 'Fusion Pixel', 'MiSans', var(--af-font-system);
+
+  /* 字号刻度（审计：101 处字面 font-size 实际落在 10/11/12/13 四档，与旧 token 几乎不相交。
+     二轮把真实刻度补成 token，避免再拿字面值：micro=10 / tiny=11 / xs=12 / sm=14 / md=16 / lg=20 / xl=24） */
+  --af-font-size-micro: 10px;
+  --af-font-size-tiny: 11px;
   --af-font-size-xs: 12px;
   --af-font-size-sm: 14px;
   --af-font-size-md: 16px;
   --af-font-size-lg: 20px;
+  --af-font-size-xl: 24px;
   --af-font-weight: 600;
+  /* 行高刻度（此前全是裸 1.5/1.6/1.62） */
+  --af-lh-tight: 1.35;
+  --af-lh-base: 1.5;
+  --af-lh-loose: 1.62;
 
   /* ---------- 间距 / 圆角 / 阴影 ---------- */
   --af-s-1: 4px;
@@ -73,9 +95,15 @@
   --af-s-3: 12px;
   --af-s-4: 16px;
   --af-s-5: 24px;
+  /* 圆角刻度（审计：53 处裸 border-radius，实际值 2/4/5/6/8/10/12/50%。补齐刻度后不再有字面值借口） */
   --af-r-0: 0px;
   --af-r-1: 2px;
   --af-r-2: 4px;
+  --af-r-3: 6px;
+  --af-r-4: 8px;
+  --af-r-5: 10px;
+  --af-r-6: 12px;
+  --af-r-pill: 999px;
   --af-shadow-panel: 0 0 0 2px var(--af-c-panel-deep), 0 4px 0 var(--af-c-black-60);
   --af-shadow-chip: 0 0 0 1px var(--af-c-edge), 0 2px 0 var(--af-c-black-40);
 
@@ -100,9 +128,17 @@
   --af-avatar-size: 22px;
   --af-panel-w-chat: 372px;
   --af-panel-w-agent: 428px;
+  --af-panel-w-pop: 252px;
   --af-thread-max-h: 44vh;
   --af-scroll-thumb: var(--af-c-edge);
-  --af-focus-ring: var(--af-c-glow-gold);
+  /* 焦点圈：此前 --af-focus-ring 指向 --af-c-glow-gold（8% 透明度的金雾），
+     在任何背景上都看不出来，而且没有任何选择器用过它 —— 审计「焦点可见性」条目。
+     二轮改为实心金 + 宽度/偏移/外发光三个配套 token，由下方 :focus-visible 规则消费。 */
+  --af-focus-ring: var(--af-c-gold);
+  --af-focus-ring-glow: var(--af-c-glow-gold-strong);
+  --af-focus-ring-w: 2px;
+  --af-focus-ring-offset: 2px;
+  --af-tap-min: 28px;            /* 触控最小点击高度（600px 断点后生效） */
   --af-new-badge: var(--af-c-danger);
   --af-timeline-dot: var(--af-c-gold);
   --af-timeline-line: var(--af-c-edge);
@@ -118,6 +154,9 @@
   --af-d-mid: 300ms;
   --af-d-slow: 600ms;
   --af-stagger-step: 45ms;
+  /* 时长刻度补齐（审计：7 处字面 ms 落在刻度外） */
+  --af-d-instant: 90ms;
+  --af-d-xslow: 900ms;
 }
 
 /* ---------- af-* 面板基础皮肤（token 化） ---------- */
@@ -203,7 +242,141 @@
   --af-z-hud-root: 99900; /* #af-ui-root：#af-hud 与教程条挂在其下 */
   --af-z-panel: 100000;   /* 常驻业务面板 */
   --af-z-panel-hi: 100001;
+  --af-z-mask: 100150;    /* 模态遮罩（面板取不到 z-index 时的回落档） */
   --af-z-modal: 100200;   /* onboarding / dialog */
   --af-z-toast: 100300;   /* toast 必须压过模态，否则模态期间报错看不见 */
   --af-z-login: 200000;   /* 登录层恒最顶 */
 }
+
+/* ============================================================
+   焦点可见性（审计「焦点可见性与 outline」：--af-focus-ring 定义了却无人使用，
+   同时全仓 8 处 outline:none 把键盘用户的定位彻底删了）
+   规则：鼠标点击不画圈（:focus-visible 只在键盘/辅助技术下命中），
+   键盘进入才画实心金圈 + 2px 偏移 + 淡金外发光。
+   覆盖面：AFUI.on 绑定过的元素（data-af-ctl）、所有用 .af-btn/.af-panel 的
+   自定义控件、以及任何显式 tabindex/role=button 的元素。
+   ============================================================ */
+[data-af-ctl]:focus-visible,
+.af-btn:focus-visible,
+[role="button"]:focus-visible,
+[role="tab"]:focus-visible,
+[role="option"]:focus-visible,
+[tabindex]:focus-visible,
+#af-ui-root :focus-visible,
+.af-modal-mask :focus-visible {
+  outline: var(--af-focus-ring-w) solid var(--af-focus-ring);
+  outline-offset: var(--af-focus-ring-offset);
+  box-shadow: 0 0 0 calc(var(--af-focus-ring-w) + 1px) var(--af-focus-ring-glow);
+}
+/* 模态/面板容器本身被程序化聚焦时会带 tabindex=-1，那是「焦点落点」不是可点控件，不画圈 */
+[tabindex="-1"]:focus-visible { outline: none; }
+
+/* ============================================================
+   动效可访问性（审计：全仓 prefers-reduced-motion 命中 0）
+   两层：① token 缩到近零 → 所有读 token 的 transition/animation 自动失效；
+   ② 兜底把所有动画时长/次数压掉（含 agentfarm.js 里写死字面时长的规则），
+   但不动 transition 的 display/visibility —— 否则面板/遮罩会卡在不可见态。
+   ============================================================ */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --af-d-instant: 1ms;
+    --af-d-fast: 1ms;
+    --af-d-mid: 1ms;
+    --af-d-slow: 1ms;
+    --af-d-xslow: 1ms;
+    --af-stagger-step: 0ms;
+  }
+  #af-ui-root *,
+  #af-ui-root *::before,
+  #af-ui-root *::after,
+  [data-af-ctl],
+  .af-btn,
+  .af-panel,
+  .af-bubble,
+  .af-toast,
+  .af-num,
+  #af-tut-bar, #af-tut-bar *,
+  #af-hud, #af-hud * {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  .af-num.af-rolling { animation: none !important; }
+  .af-bubble { animation: none !important; }
+}
+
+/* ============================================================
+   响应式断点（审计：全仓 @media 命中 0，所有宽度/right/top 都是像素绝对值）
+   只覆盖 af-ui 自己的组件 + 通过 token 生效的面板宽（agentfarm 面板读 var(--af-panel-w-*)）。
+   ⚠ 右侧 18 个按钮的内联 top 无法被 @media 覆盖，由 kit.js 的 AFUI.rail 在窄屏收拢成
+   #af-rail-col 竖列（超 660px 高自动还原）。
+   ============================================================ */
+@media (max-width: 900px) {
+  :root {
+    --af-panel-w-chat: min(372px, calc(100vw - 20px));
+    --af-panel-w-agent: min(428px, calc(100vw - 24px));
+    --af-panel-w-pop: min(252px, calc(100vw - 24px));
+    --af-thread-max-h: 38vh;
+    --af-msg-max-w: 88%;
+  }
+  .af-panel { max-width: calc(100vw - 20px); }
+  .af-panel.af-panel--paper { max-width: calc(100vw - 20px); }
+  /* 运行时注入的教程条样式排在 tokens.css 之后，同级选择器会赢 → 这里的断点必须 !important */
+  #af-tut-bar { width: min(300px, calc(100vw - 20px)) !important; max-width: none !important; top: 56px !important; }
+  .af-toast-box { max-width: calc(100vw - 16px); }
+  .af-toast { max-width: 100%; white-space: normal; }
+  .af-dialog { padding: var(--af-s-3); }
+}
+
+@media (max-width: 600px) {
+  :root {
+    --af-font-size-md: 15px;   /* 小屏标题不再撑破 300px 面板 */
+    --af-s-4: 12px;
+    --af-s-5: 16px;
+    --af-thread-max-h: 34vh;
+    --af-panel-w-chat: calc(100vw - 16px);
+    --af-panel-w-agent: calc(100vw - 16px);
+    --af-panel-w-pop: calc(100vw - 16px);
+  }
+  .af-panel { max-width: calc(100vw - 12px); padding: var(--af-s-2); border-radius: var(--af-r-3); }
+  .af-btn {
+    min-height: var(--af-tap-min);
+    padding: var(--af-s-1) var(--af-s-2);
+    font-size: var(--af-font-size-xs);
+    border-radius: var(--af-r-3);
+  }
+  #af-tut-bar { top: 48px !important; width: calc(100vw - 16px) !important; padding: var(--af-s-2); }
+  #af-tut-bar .steps { gap: 3px; }
+  #af-tut-bar .af-tut-step { font-size: var(--af-font-size-micro); }
+  .af-toast { font-size: var(--af-font-size-xs); border-width: 1px; }
+  /* 右侧按钮列：200px 内放不下 18 个 26px 槽位，收成可滚动竖列（JS 侧同步收拢） */
+  .af-rail { top: 40px !important; right: 6px !important; gap: 4px; max-height: calc(100vh - 96px); }
+  .af-rail > * { font-size: var(--af-font-size-xs) !important; }
+  .af-modal-mask { padding: var(--af-s-2); }
+}
+
+/* 竖屏手机（高比宽大的情况）：聊天窗抬到安全区之上，避免被手势条压住 */
+@media (max-height: 480px) {
+  :root { --af-thread-max-h: 62vh; }
+  #af-tut-bar { top: 8px !important; }
+  .af-rail { top: 8px; max-height: calc(100vh - 60px); }
+}
+
+/* ============================================================
+   右侧按钮列容器（kit.js 窄屏收拢时创建 #af-rail-col.af-rail）
+   宽屏不启用；窄屏把 18 个绝对定位入口收进一个可滚动竖列，
+   保证任视口下最后一个入口都能滚到、不再「590+26=616 出屏」。
+   ============================================================ */
+.af-rail {
+  scrollbar-width: thin;
+  scrollbar-color: var(--af-scroll-thumb) transparent;
+}
+.af-rail::-webkit-scrollbar { width: 5px; }
+.af-rail::-webkit-scrollbar-thumb { background: var(--af-scroll-thumb); border-radius: var(--af-r-pill); }
+.af-rail > * { flex: 0 0 auto; }
+
+/* 模态遮罩（AFUI.openModal 创建 .af-modal-mask；点击遮罩关闭由 AFUI 的全局 pointerdown 处理） */
+.af-modal-mask { pointer-events: auto; }

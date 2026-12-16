@@ -233,6 +233,63 @@ export class MarketService {
     return { book: b.snapshot(), ohlc: this.ohlc(item, ohlcDays), fills: b.recentFills(10) };
   }
 
+  /**
+   * 玩家自己的挂单（docs/UI-API-CONTRACT.md §3）。
+   *
+   * 旧面（/af/market/{id}）只给聚合档位 + OHLC + 最近成交，不含订单号/owner/剩余量，
+   * 玩家端根本列不出自己的挂单，也就无法撤单（审计：「撤单 blocker · 无入口」）。
+   *
+   * 口径：
+   *  - 只收 `owner === uid` 的活单，`mm` / `npc:*` 的做市单永不外露；
+   *  - `remain` 取簿上的剩余量，`filled` 由 market_fills 里该订单号两侧成交之和反推
+   *    （簿上只留剩余量，原始下单量无处可查，故用 filled+remain 还原 qty）；
+   *  - 按 ts 倒序（新的在上），上限 200 条。
+   */
+  ordersOf(uid: string, itemFilter?: number): Array<{
+    id: number; item: number; side: Side; price: number; qty: number;
+    filled: number; remain: number; ts: number;
+  }> {
+    if (!uid) return [];
+    const rows: Array<{ id: number; item: number; side: Side; price: number; qty: number; remain: number; ts: number }> = [];
+    for (const [item, b] of this.books) {
+      if (itemFilter !== undefined && item !== itemFilter) continue;
+      for (const o of b.openOrders()) {
+        if (o.owner !== uid) continue;
+        if (o.owner === 'mm' || o.owner.startsWith('npc:')) continue;
+        rows.push({ id: o.id, item, side: o.side, price: o.price, qty: o.qty, remain: o.qty, ts: o.ts });
+      }
+    }
+    rows.sort((a, b) => b.ts - a.ts || b.id - a.id);
+    const capped = rows.slice(0, 200);
+    const filledOf = this.filledOf(capped.map(r => r.id));
+    return capped.map(r => {
+      const filled = filledOf.get(r.id) ?? 0;
+      return { ...r, filled, qty: filled + r.remain };
+    });
+  }
+
+  /** 订单号 -> 已成交量（market_fills 两侧取和；单项失败不影响整体） */
+  private filledOf(ids: number[]): Map<number, number> {
+    const out = new Map<number, number>();
+    const uniq = [...new Set(ids)].filter(n => Number.isFinite(n) && n > 0);
+    if (!uniq.length) return out;
+    const ph = uniq.map(() => '?').join(',');
+    try {
+      const stmt = this.app.db.prepare(
+        `SELECT id, SUM(qty) AS f FROM (
+           SELECT maker_order AS id, qty FROM market_fills WHERE maker_order IN (${ph})
+           UNION ALL
+           SELECT taker_order AS id, qty FROM market_fills WHERE taker_order IN (${ph})
+         ) GROUP BY id`
+      );
+      const rows = stmt.all(...uniq, ...uniq) as Array<{ id: number; f: number }>;
+      for (const r of rows) out.set(Number(r.id), Number(r.f));
+    } catch {
+      // 老库缺列/缺表：filled 一律 0（面板仍可用，不阻断挂单列表）
+    }
+    return out;
+  }
+
   /** 7 日 OHLC（按成交聚合；无成交日缺省不补） */
   ohlc(item: number, days = 7): OhlcRow[] {
     const db = this.app.db;

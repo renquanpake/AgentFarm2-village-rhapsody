@@ -31,6 +31,7 @@ import { agentMailOf } from '../world/agent-mail.ts';
 import { SAVE_VERSION, saveVersionOf, migrationPlan } from '../persistence/save-version.ts';
 import { loadPersonas, buildDailyHabits, rememberCard, type PersonaCard } from '../world/habits.ts';
 import { craftStart, craftCollect, craftJobsOf, CRAFT_RECIPES, MAX_CRAFT_JOBS } from '../world/craft.ts';
+import { itemsView, farmView, marketMineView, festivalView, staminaView } from './ui-api.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 void __dirname;
@@ -872,6 +873,52 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
         ok: true, ...r,
         ...(verify ? { deterministic: verifyReplayDeterminism(app, { watch, events }).deterministic } : {}),
       });
+      return;
+    }
+
+    // ---------- UI 第二轮数据面（docs/UI-API-CONTRACT.md §1-§5） ----------
+    // 五个端点全部 token 鉴权；失效一律 401 {ok:false,msg:'bad token'}（契约通用条），
+    // 形状由 client 侧按契约对接 —— 任一方要改形状先改契约文件。
+    if (u.pathname === '/af/items') {
+      if (!app.accounts.findAccountByToken(u.searchParams.get('token'))) {
+        json(res, 401, { ok: false, msg: 'bad token' }); return;
+      }
+      json(res, 200, itemsView(app));
+      return;
+    }
+
+    if (u.pathname === '/af/farm') {
+      const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
+      if (!a) { json(res, 401, { ok: false, msg: 'bad token' }); return; }
+      json(res, 200, farmView(app, a.uid));
+      return;
+    }
+
+    // 我的挂单（面板「我的挂单」/ shift+点击）：必须排在 /af/market/{id} 之前，
+    // 否则 "mine" 会被当成物品 id 解析（旧正则只收 \d+，但顺序上先命中更稳）。
+    if (u.pathname === '/af/market/mine') {
+      const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
+      if (!a) { json(res, 401, { ok: false, msg: 'bad token' }); return; }
+      const itemRaw = u.searchParams.get('item');
+      const itemNum = itemRaw === null || itemRaw.trim() === '' ? undefined : Number(itemRaw);
+      if (itemNum !== undefined && (!Number.isFinite(itemNum) || !Number.isInteger(itemNum) || itemNum < 1)) {
+        json(res, 400, { ok: false, msg: 'item 需为正整数物品 id' }); return;
+      }
+      json(res, 200, marketMineView(app, a.uid, itemNum));
+      return;
+    }
+
+    if (u.pathname === '/af/festival') {
+      const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
+      if (!a) { json(res, 401, { ok: false, msg: 'bad token' }); return; }
+      json(res, 200, festivalView(app, a.uid));
+      return;
+    }
+
+    if (u.pathname === '/af/stamina') {
+      const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
+      if (!a) { json(res, 401, { ok: false, msg: 'bad token' }); return; }
+      json(res, 200, staminaView(app, a.uid));
       return;
     }
 

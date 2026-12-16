@@ -1,0 +1,207 @@
+{
+  "when": "2026-12-16T15:46:14.562Z",
+  "url": "http://127.0.0.1:8097/",
+  "viewport": {
+    "w": 1280,
+    "h": 800
+  },
+  "chromium": "/usr/bin/chromium",
+  "serverStartedByTool": false,
+  "shots": [
+    {
+      "key": "entry",
+      "title": "首屏 / 登录页",
+      "file": "docs/ui-shots/before-entry.png",
+      "state": {
+        "enter": true,
+        "user": false,
+        "canvas": true
+      }
+    },
+    {
+      "key": "slotpicker",
+      "title": "原版存档槽选择器（点开始游戏后）",
+      "file": "docs/ui-shots/before-slotpicker.png"
+    },
+    {
+      "key": "world",
+      "title": "标题页/存档槽（未确认进村庄）",
+      "file": "docs/ui-shots/before-world.png"
+    },
+    {
+      "key": "hud",
+      "title": "进游戏后的主界面（HUD + 按钮栈）",
+      "file": "docs/ui-shots/before-hud.png"
+    },
+    {
+      "key": "chat",
+      "title": "聊天（左下气泡流 + 输入栏）",
+      "file": "docs/ui-shots/before-chat.png",
+      "trigger": "af-chat-btn",
+      "panel": "af-chat",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 374,
+        "h": 101,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "agent",
+      "title": "指挥 Agent（对话 + 打断/恢复）",
+      "file": "docs/ui-shots/before-agent.png",
+      "trigger": "af-agent-btn",
+      "panel": "af-agent",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 430,
+        "h": 625,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "market",
+      "title": "行情（订单簿 + 最近成交）",
+      "file": "docs/ui-shots/before-market.png",
+      "trigger": "af-market-btn",
+      "panel": "af-market-panel",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 362,
+        "h": 262,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "craft",
+      "title": "加工（配方 + 队列倒计时）",
+      "file": "docs/ui-shots/before-craft.png",
+      "trigger": "af-craft-btn",
+      "panel": "af-craft-panel",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 362,
+        "h": 265,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "notice",
+      "title": "公告（节日/季节/夜间活动）",
+      "file": "docs/ui-shots/before-notice.png",
+      "trigger": "af-notice-btn",
+      "panel": "af-notice-panel",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 382,
+        "h": 628,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "diary",
+      "title": "日记（Agent 只读日记）",
+      "file": "docs/ui-shots/before-diary.png",
+      "trigger": "af-diary-btn",
+      "panel": "af-diary",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 684,
+        "h": 444,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "task",
+      "title": "任务书（任务链 + 下一步）",
+      "file": "docs/ui-shots/before-task.png",
+      "trigger": "af-task-btn",
+      "panel": "af-task-panel",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 464,
+        "h": 446,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "card",
+      "title": "人设卡（七维 + 卡面）",
+      "file": "docs/ui-shots/before-card.png",
+      "trigger": "af-card-btn",
+      "panel": "af-card-panel",
+      "clicked": "clicked",
+      "visible": true,
+      "rect": {
+        "w": 342,
+        "h": 158,
+        "display": "flex"
+      }
+    },
+    {
+      "key": "wxdm",
+      "title": "私聊浮层（微信式）",
+      "file": "docs/ui-shots/before-wxdm.png",
+      "rect": {
+        "x": 908,
+        "y": 267,
+        "w": 362,
+        "h": 523,
+        "bottom": 790,
+        "display": "flex",
+        "inViewport": true
+      }
+    }
+  ],
+  "pageErrors": [
+    "console: Failed to load resource: the server responded with a status of 401 (Unauthorized)",
+    "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+    "pageerror: Cannot read properties of undefined (reading '_compressed')"
+  ],
+  "blockers": [],
+  "facts": {
+    "viewport": {
+      "w": 1280,
+      "h": 800
+    },
+    "bodyChildren": 64,
+    "uiRootNodes": 27,
+    "residentPanels": 50,
+    "parchment": "#e8e0cc",
+    "zHudRoot": "99900",
+    "noticeCenterHit": "af-notice-btn",
+    "railOutOfViewport": [],
+    "hasEmojiFont": false
+  },
+  "notes": [
+    "本机无 emoji 字体：截图里的 emoji 一律渲染为豆腐块 ▯，属环境问题，不是 UI 缺陷。",
+    "无头 Chromium + SwiftShader 软渲染：WebGL 场景/粒子可能比真机暗或缺失，判读只针对 DOM 叠加层。"
+  ],
+  "loggedIn": true,
+  "enteredWorld": null,
+  "world": {
+    "clockBefore": "📅 第3日 · 春 · ☀️ 晴",
+    "clockAfter": "📅 第4日 · 春 · 🌧️ 雨",
+    "clickPath": [
+      "开始游戏@640,414",
+      "存档槽@602,248"
+    ],
+    "judgedBy": "before-world.png 肉眼判定（村庄=角色+背包栏+体力条可见）"
+  },
+  "wxdm": {
+    "x": 908,
+    "y": 267,
+    "w": 362,
+    "h": 523,
+    "bottom": 790,
+    "display": "flex",
+    "inViewport": true
+  }
+}

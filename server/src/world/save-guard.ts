@@ -75,7 +75,18 @@ interface PlantLike { uId?: number; owner?: string; [k: string]: unknown }
 interface PlantScene { sceneType?: number; plants?: PlantLike[]; [k: string]: unknown }
 interface PlantsDoc { datas?: PlantScene[]; [k: string]: unknown }
 
-export interface PlantMergeStats { kept: number; accepted: number; dropped: number; capped: number }
+export interface PlantMergeStats {
+  kept: number; accepted: number; dropped: number; capped: number;
+  /**
+   * 被「不能给别人种地」规则丢弃的新增植株明细（地块归属 + 格坐标）。
+   *
+   * 只有 `dropped` 总数是看不到根因的：玩家客户端本地播种后整份同步上来，服务端静默
+   * 丢弃，回广播又只发给其他玩家（ws.ts `if (k !== uid)`）—— 播种者本人永远不知道
+   * 自己的苗没落进世界，画面里还长着那株作物。这份明细是给 ws.ts 回执本人用的
+   * （契约 §7：`{t:'act_result',action:'plant',ok:false,...}`）。
+   */
+  droppedSow: Array<{ gx: number; gy: number; owner: string }>;
+}
 
 /** 菜地合并的外部依赖（保持 save-guard 纯函数，不反向 import farm/tables） */
 export interface PlantMergeCtx {
@@ -140,7 +151,7 @@ export function mergePlantDataSave(
   ctx: PlantMergeCtx = {},
   maxNew: number = PLANT_SAVE_MAX_NEW,
 ): { value: unknown; stats: PlantMergeStats & { stolen: number } } {
-  const stats: PlantMergeStats & { stolen: number } = { kept: 0, accepted: 0, dropped: 0, capped: 0, stolen: 0 };
+  const stats: PlantMergeStats & { stolen: number } = { kept: 0, accepted: 0, dropped: 0, capped: 0, stolen: 0, droppedSow: [] };
   const maxSteal = ctx.maxStealPerSave ?? PLANT_SAVE_MAX_STEAL;
   const daysOf = (plantId: number): number => {
     const d = ctx.cropDaysOf?.(plantId);
@@ -204,7 +215,11 @@ export function mergePlantDataSave(
       if (incOwner && incOwner !== senderUid) { stats.dropped++; continue; }
       // 规则 4「不能给别人种地」：该格田地已被别人犁过 -> 拒收这株新作物
       const plotOwner = ctx.plotOwnerOf?.(Number(p.x), Number(p.y));
-      if (plotOwner && plotOwner !== senderUid) { stats.dropped++; continue; }
+      if (plotOwner && plotOwner !== senderUid) {
+        stats.dropped++;
+        stats.droppedSow.push({ gx: Number(p.x), gy: Number(p.y), owner: plotOwner });
+        continue;
+      }
       // 规则 3：新增限量 + 强制归属
       const rec = takeNew(p, id);
       if (rec) merged.push(rec);
@@ -254,6 +269,11 @@ export interface SaveGuardVerdict {
   value: unknown;
   reason?: SaveRejectReason;
   detail?: string;
+  /**
+   * 被「不能给别人种地」规则丢弃的植株（仅 plantData 合并会填）。
+   * 调用方必须给发送者本人回执，否则客户端本地还长着那株作物，玩家永远看不到拒绝。
+   */
+  plantDroppedSow?: Array<{ gx: number; gy: number; owner: string }>;
 }
 
 export interface GuardStats {
@@ -349,6 +369,7 @@ export function guardSaveKey(
       value: merged.value,
       detail: `plant-merge kept=${merged.stats.kept} accepted=${merged.stats.accepted}`
         + ` stolen=${merged.stats.stolen} capped=${merged.stats.capped} dropped=${merged.stats.dropped}`,
+      ...(merged.stats.droppedSow.length ? { plantDroppedSow: merged.stats.droppedSow } : {}),
     };
   }
 

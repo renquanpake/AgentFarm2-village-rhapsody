@@ -17,6 +17,31 @@ export interface FestivalCfg {
   prizeCoins: number;
 }
 
+/**
+ * 节日 -> 稳定 id（客户端用来选图标/配色；中文名不能当键用）。
+ * 未登记的节日回落中文名本身，保证 id 永远非空。
+ */
+export const FESTIVAL_IDS: Record<string, string> = {
+  '春花会': 'spring-flower',
+  '夏钓赛': 'summer-fishing',
+  '秋丰收': 'autumn-harvest',
+  '冬雪雕': 'winter-sculpture',
+};
+
+export function festivalIdOf(festival: string): string {
+  return FESTIVAL_IDS[festival] || festival;
+}
+
+/** 赛制规则文案（UI-API-CONTRACT.md §4 的 today.rule）：说清怎么计分，不是复述节日名 */
+export function festivalRuleText(festival: string): string {
+  const cfg = festivalCfg(festival);
+  switch (cfg.contest) {
+    case 'fishing': return '钓鱼按卖价累计计分（1 金币 = 1 分）';
+    case 'harvest': return '收获计分，每收一株 1 分';
+    default: return '庭院布置计分，庭院分越高排名越前';
+  }
+}
+
 /** 节日 -> 比赛配置 */
 export function festivalCfg(festival: string): FestivalCfg {
   switch (festival) {
@@ -52,8 +77,21 @@ export function festivalMakerSpread(festival: string | null): number {
 const BUCKET = 'afFestivalContest';
 interface ContestState { festival: string; day: number; scores: Record<string, number>; settled?: boolean }
 
+export type { ContestState };
+
 function contestOf(state: WorldState): ContestState | null {
   return state.world.get(BUCKET) as ContestState | null;
+}
+
+/**
+ * 赛事分数快照（只读）。
+ *
+ * 审计发现分数只写在世界桶 afFestivalContest 里、没有任何出口，玩家看不到进行中的
+ * 计分与排名（docs/UI-AUDIT-2026-12-16.md「节日赛事 · 进行中计分与排名」blocker）。
+ * 本函数是只读查询口，不产生任何写入。
+ */
+export function festivalContestOf(state: WorldState): ContestState | null {
+  return contestOf(state);
 }
 
 /** 节日比赛计分：钓鱼=卖价累计 / 收获=次数 / 装饰=庭院分快照（每日刷新） */
