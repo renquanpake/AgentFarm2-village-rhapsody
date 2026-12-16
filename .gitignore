@@ -54,3 +54,12 @@ server/node_modules/
 # ── Drive 回传通道：只保留目录骨架，内容不入库 ──
 /drive-inbox/*
 !/drive-inbox/.gitkeep
+
+# ── 第三方依赖与可下载二进制（不 vendoring）──
+/tools/node_modules/
+/tools/package-lock.json.bak
+
+# cloudflared 隧道二进制（38MB，按需下载：https://github.com/cloudflare/cloudflared/releases）
+# afserver.mjs findCloudflaredBin() 会自动回落到 PATH 里的全局 cloudflared
+/server/cloudflared
+/server/cloudflared.exe
