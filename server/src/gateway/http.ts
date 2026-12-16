@@ -45,10 +45,25 @@ const MIME: Record<string, string> = {
 };
 
 function serveStatic(app: App, req: http.IncomingMessage, res: http.ServerResponse): void {
-  let urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  // 安全：decodeURIComponent 对畸形百分号编码（如 /%zz）直接抛 URIError。此前没有 try/catch，
+  // 异常从 async handler 冒出去之后 res 永远不会响应，连接挂到超时（生产被 watchdog 吞成
+  // unhandledRejection，只剩日志被刷），可被无鉴权请求无限触发。
+  let urlPath: string;
+  try {
+    urlPath = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400);
+    res.end('bad request');
+    return;
+  }
   if (urlPath === '/') urlPath = '/index.html';
-  const filePath = path.join(app.clientRoot, urlPath);
-  if (!filePath.startsWith(app.clientRoot) || !fs.existsSync(filePath)) {
+  // 安全：此前的 filePath.startsWith(clientRoot) 是纯字符串前缀判断，没有目录分隔符边界，
+  // /%2e%2e/public-secret/x 能读到 clientRoot 的**同前缀兄弟目录**。改为先 resolve 再按
+  // root + path.sep 判定，且只放行普通文件（避免目录被 statSync 当文件读）。
+  const root = path.resolve(app.clientRoot);
+  const filePath = path.resolve(root, '.' + urlPath);
+  const insideRoot = filePath !== root && filePath.startsWith(root + path.sep);
+  if (!insideRoot || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
     res.writeHead(404);
     res.end('not found');
     return;
@@ -87,6 +102,23 @@ function json(res: http.ServerResponse, code: number, obj: unknown): void {
 function text(res: http.ServerResponse, code: number, s: string): void {
   res.writeHead(code);
   res.end(s);
+}
+
+/**
+ * 「房主」判定：整服共享的资源（存档位、房间模型配置、管理后台）只能由房主操作。
+ *
+ * 接受两种凭证：AF_ADMIN_TOKEN（部署方显式配置）或首个注册账号的**玩家会话 token**。
+ *
+ * 明确不接受 agentToken —— 那是交给外部 Agent 进程/URL 的凭证，泄露概率远高于玩家 token，
+ * 一旦等价于管理员凭证，等于把后台永久敞给任何拿到接入码的人。
+ */
+function hostTokenOk(app: App, tok: string | null): boolean {
+  if (!tok) return false;
+  const adminTok = process.env.AF_ADMIN_TOKEN;
+  if (adminTok && tok === adminTok) return true;
+  const keys = Object.keys(app.accounts.accounts);
+  if (!keys.length) return false;
+  return app.accounts.accounts[keys[0]].token === tok;
 }
 
 export function createHttpHandler(app: App): (req: http.IncomingMessage, res: http.ServerResponse) => void {
@@ -157,6 +189,12 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       if (req.method === 'POST') {
         const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
         if (!a) { json(res, 401, { ok: false, msg: '登录状态已失效，请刷新页面重新登录' }); return; }
+        // 安全：PROVIDER_FILE / app.provider 是**全房间唯一**的模型配置（不是玩家私有）。
+        // 此前任何登录玩家都能改，等于把全服 Agent 的大脑指向任意端点或直接掐断托管。
+        if (!hostTokenOk(app, u.searchParams.get('token'))) {
+          json(res, 403, { ok: false, msg: '只有房主能修改房间的模型配置（玩家自带 Key 请用 /af/llm-key）' });
+          return;
+        }
         const raw = await readJsonBody(req, 4096);
         const body = AgentProviderBody.safeParse(raw);
         if (!body.success) { json(res, 400, { ok: false, msg: '请求格式不对（需要 url / model / key 三个字段）' }); return; }
@@ -442,9 +480,15 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
     if (u.pathname === '/af/saves/rename' && req.method === 'POST') {
       const raw = await readJsonBody(req, 1024);
       const b = RenameSlotBody.safeParse(raw || {});
-      const a = app.accounts.findAccountByToken(String((raw || {}).token || ''));
+      const tok = String((raw || {}).token || '');
+      const a = app.accounts.findAccountByToken(tok);
       if (!a) { json(res, 401, { ok: false, msg: 'bad token' }); return; }
-      const slot = b.success && b.data.slot ? Number(b.data.slot) : app.state.currentSlot;
+      // 存档位是整服共享的：玩家改档名会让所有人看到被篡改的档名
+      if (!hostTokenOk(app, tok)) { json(res, 403, { ok: false, msg: '只有房主能修改存档位' }); return; }
+      // 整数校验：1.5 会拼出 slot1.5 目录，写进一个存档位列表里看不见的垃圾槽
+      const slotRaw = b.success && b.data.slot !== undefined ? Number(b.data.slot) : app.state.currentSlot;
+      if (!Number.isInteger(slotRaw) || slotRaw < 1 || slotRaw > 3) { json(res, 400, { ok: false, msg: 'slot must be integer 1-3' }); return; }
+      const slot = slotRaw;
       const p = slotPaths(SAVES_DIR, slot);
       const meta = loadJson<{ name?: string; createdAt?: number }>(p.metaFile, {});
       meta.name = String((b.success ? b.data.name : '') || `存档${slot}`).slice(0, 20);
@@ -459,10 +503,14 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
     if (u.pathname === '/af/switch-slot' && req.method === 'POST') {
       const raw = await readJsonBody(req, 1024);
       const b = SwitchSlotBody.safeParse(raw || {});
-      const a = app.accounts.findAccountByToken(String((raw || {}).token || ''));
+      const tok = String((raw || {}).token || '');
+      const a = app.accounts.findAccountByToken(tok);
       if (!a) { json(res, 401, { ok: false, msg: 'bad token' }); return; }
+      // 房主专属：切换存档位会 persist 并把**全部在线玩家**踢下线，玩家侧无权触发
+      if (!hostTokenOk(app, tok)) { json(res, 403, { ok: false, msg: '只有房主能切换存档位' }); return; }
       const newSlot = b.success ? Number(b.data.slot) : 0;
-      if (newSlot < 1 || newSlot > 3) { json(res, 400, { ok: false, msg: 'slot must be 1-3' }); return; }
+      // 安全：此前只判区间不判整数，1.5 会拼出 slot1.5 并让全服进一份空档
+      if (!Number.isInteger(newSlot) || newSlot < 1 || newSlot > 3) { json(res, 400, { ok: false, msg: 'slot must be integer 1-3' }); return; }
       if (newSlot === app.state.currentSlot) { json(res, 200, { ok: true, msg: 'already on slot ' + newSlot }); return; }
       app.state.persist();
       log.write('info', 'http', `[slot] 切换存档: ${app.state.currentSlot} -> ${newSlot}`);
@@ -641,7 +689,8 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const raw = await readJsonBody(req, 512);
       const b = JoinRoomBody.safeParse(raw || {});
       const code = String(b.success ? b.data.code : (raw || {}).code || '').trim();
-      if (code.length !== 6) { json(res, 400, { ok: false, msg: '房间码为6位数字' }); return; }
+      // 文案承诺「6位数字」但此前只判长度：'abcdef' 也能进查询，且无失败限流（可枚举房间码）
+      if (!/^\d{6}$/.test(code)) { json(res, 400, { ok: false, msg: '房间码为6位数字' }); return; }
       const url = app.roomCodes.get(code);
       if (!url) {
         // 房间码只存在于房主进程内存，玩家自建实例查不到别处的码
@@ -652,9 +701,11 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       return;
     }
 
-    // Dev: 给玩家加金币（测试用）；D18：上线前 AF_DEV_ENDPOINTS=0 关闭
+    // Dev: 给玩家加金币（测试用）；D18：**默认关闭**，需显式 AF_DEV_ENDPOINTS=1 才开
+    // 此前是默认开启、只在 AF_DEV_ENDPOINTS==='0' 时关——意味着任何正常部署都带着一个
+    // 「任意玩家无限铸币」的接口，且绕过 save-guard 的单次 500 金币增量护栏。
     if (u.pathname === '/af/dev/give-coins' && req.method === 'POST') {
-      if (process.env.AF_DEV_ENDPOINTS === '0') { json(res, 404, { ok: false, msg: 'dev endpoints disabled' }); return; }
+      if (process.env.AF_DEV_ENDPOINTS !== '1') { json(res, 404, { ok: false, msg: 'dev endpoints disabled' }); return; }
       const raw = await readJsonBody(req, 1024);
       const b = GiveCoinsBody.safeParse(raw || {});
       const a = app.accounts.findAccountByToken(String((raw || {}).token || ''));
@@ -665,6 +716,8 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       kn.props = kn.props || [];
       const coinsProp = kn.props.find(p => p.id === 1);
       const add = (b.success ? Number(b.data.amount) : Number((raw || {}).amount)) || 5000;
+      // 有限性/正负校验：Infinity 是 truthy 会直接进背包（落盘变 null），负数能把金币减成负值
+      if (!Number.isFinite(add) || add <= 0) { json(res, 400, { ok: false, msg: 'amount 必须是正数' }); return; }
       if (coinsProp) coinsProp.num = (coinsProp.num || 0) + add;
       else kn.props.push({ id: 1, num: add });
       pm.set('knapData', kn);
@@ -673,9 +726,9 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       return;
     }
 
-    // Dev: 给玩家加物品（测试用；P2P 交易需可卖库存）；D18：上线前 AF_DEV_ENDPOINTS=0 关闭
+    // Dev: 给玩家加物品（测试用；P2P 交易需可卖库存）；D18：**默认关闭**，需显式 AF_DEV_ENDPOINTS=1
     if (u.pathname === '/af/dev/give-item' && req.method === 'POST') {
-      if (process.env.AF_DEV_ENDPOINTS === '0') { json(res, 404, { ok: false, msg: 'dev endpoints disabled' }); return; }
+      if (process.env.AF_DEV_ENDPOINTS !== '1') { json(res, 404, { ok: false, msg: 'dev endpoints disabled' }); return; }
       const raw = await readJsonBody(req, 1024);
       const b = GiveItemBody.safeParse(raw || {});
       const a = app.accounts.findAccountByToken(String((raw || {}).token || ''));
@@ -683,7 +736,8 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const pm = app.state.playersDb.get(a.uid);
       if (!pm) { json(res, 404, { ok: false, msg: 'no player data' }); return; }
       const itemId = (b.success ? b.data.itemId : Number((raw || {}).itemId)) || 1;
-      const add = (b.success ? b.data.amount : Number((raw || {}).amount)) || 10;
+      const add = (b.success ? Number(b.data.amount) : Number((raw || {}).amount)) || 10;
+      if (!Number.isFinite(add) || add <= 0) { json(res, 400, { ok: false, msg: 'amount 必须是正数' }); return; }
       const kn = (pm.get('knapData') as { props?: Array<{ id: number; num?: number }> } | undefined) || { props: [] };
       kn.props = kn.props || [];
       const prop = kn.props.find(p => p.id === itemId);
@@ -960,15 +1014,7 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
     // ---------- 管理后台（设计 M6.5）：结构化日志 + 内存指标 + 事件审计 + 备份触发 ----------
     // 鉴权：优先 AF_ADMIN_TOKEN；未配置时"房主"= 首个注册账号（单主机零现金部署）
     if (u.pathname.startsWith('/admin')) {
-      const adminOk = (): boolean => {
-        const adminTok = process.env.AF_ADMIN_TOKEN;
-        const tok = u.searchParams.get('token');
-        if (adminTok) return tok === adminTok;
-        const keys = Object.keys(app.accounts.accounts);
-        if (!keys.length) return false;
-        const host = app.accounts.accounts[keys[0]];
-        return !!tok && !!(host.token === tok || (host.agentToken && host.agentToken === tok));
-      };
+      const adminOk = (): boolean => hostTokenOk(app, u.searchParams.get('token'));
       if (!adminOk()) { text(res, 401, 'admin auth required'); return; }
 
       if (u.pathname === '/admin' || u.pathname === '/admin/') {
