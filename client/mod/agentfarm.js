@@ -1758,9 +1758,12 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     const css = document.createElement('style');
     css.textContent = `
       #af-chat {
-        position: fixed; left: 10px; bottom: 10px; z-index: 99999;
-        width: var(--af-panel-w-chat); max-height: var(--af-thread-max-h);
-        display: flex; flex-direction: column;
+        position: fixed; left: 10px; bottom: 10px; z-index: var(--af-z-panel,100000);
+        width: var(--af-panel-w-chat); max-width: calc(100vw - 20px);
+        max-height: var(--af-thread-max-h);
+        /* 初始隐藏：原实现常驻 display:flex，导致同坐标的 #af-chat-btn 被永久盖住，
+           玩家永远点不到「聊天」入口。open() 时再置 flex。 */
+        display: none; flex-direction: column;
         font-family: var(--af-font-px); font-size: var(--af-font-size-sm);
         background: var(--af-c-glass-panel); border: 1px solid var(--af-c-edge);
         border-radius: var(--af-msg-radius); box-shadow: var(--af-shadow-panel);
@@ -1846,7 +1849,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-chat-send:active { transform: translateY(2px); }
       /* 折叠态：只留一枚圆钮（点开输入） */
       #af-chat-btn {
-        position: fixed; left: 10px; bottom: 10px; z-index: 99998;
+        position: fixed; left: 10px; bottom: 10px; z-index: var(--af-z-panel,100000);
         min-width: 34px; height: 34px; padding: 0 11px;
         font: var(--af-font-size-sm)/1 var(--af-font-px); font-weight: var(--af-font-weight);
         color: var(--af-c-gold); background: var(--af-c-glass-panel);
@@ -1878,11 +1881,12 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     const MAXKEEP = 80;
     let lastNick = '', lastAt = 0;
     const hhmm = (t) => new Date(t).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
-    const emptyTip = scroll.querySelector('.af-empty');
-    if (emptyTip) emptyTip.remove();
+    // 空态不要在这里删：原实现一进游戏就把「村口还很安静」抹掉，
+    // 新玩家首次打开聊天只见空盒子。改为 addBubble() 里「有气泡时再移除」。
 
     /** kind: self | other | agent | dm | sys */
     function addBubble(nick, text, kind) {
+      const et = scroll.querySelector('.af-empty'); if (et) et.remove();
       const now = Date.now();
       const compact = nick === lastNick && (now - lastAt) < 5000;
       const d = document.createElement('div');
@@ -1915,6 +1919,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     }
     function close() {
       bar.style.display = 'none'; button.style.display = 'block';
+      box.style.display = 'none';   // 面板本体也要收起来，否则半个屏幕常驻
       input.blur();
     }
     function toggle() { const on = bar.style.display === 'none'; if (on) open(); else close(); }
@@ -1923,7 +1928,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
 
     function submit(t) {
       if (t[0] === '/' && runSocialCommand(t)) { /* 社交命令已处理 */ }
-      else { sendChat(t); addBubble(nick || '我', t, 'self'); }
+      else {
+        // 离线时不要「假成功」：原实现只静默 return，气泡却已经插进去了。
+        if (!connected) { addBubble('系统', '未连接到服务器，这条消息没有发出去', 'sys'); input.value = ''; input.style.height = 'auto'; return; }
+        sendChat(t); addBubble(nick || '我', t, 'self');
+      }
       input.value = ''; input.style.height = 'auto';
     }
     function autoGrow() { input.style.height = 'auto'; input.style.height = Math.min(88, input.scrollHeight) + 'px'; }
@@ -1969,8 +1978,22 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     if (s === nick || s === '我') return 'self';
     return 'other';
   }
-  function sendChat(text) { if (connected) ws.send(JSON.stringify({ t: 'chat', text })); }
-  function onChat(n, t) { if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__(n, t); }
+  // 自己发的消息会先本地插气泡，服务端又对「含发送者」全员广播一次，
+  // 于是每条自己的消息都显示两遍。用一个短窗口把回显吃掉。
+  const _selfEcho = [];
+  function sendChat(text) {
+    if (!connected) return;
+    _selfEcho.push({ text: String(text), at: Date.now() });
+    if (_selfEcho.length > 20) _selfEcho.shift();
+    ws.send(JSON.stringify({ t: 'chat', text }));
+  }
+  function onChat(n, t) {
+    if (String(n) === String(nick)) {
+      const i = _selfEcho.findIndex(x => x.text === String(t) && Date.now() - x.at < 15000);
+      if (i >= 0) { _selfEcho.splice(i, 1); return; } // 本地已插过，跳过服务端回显
+    }
+    if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__(n, t);
+  }
 
   // ---------- 玩家间社交（对话/送礼/好感/关系/任务） ----------
   // 聊天命令：/give 昵称 物品id 数量 · /fav 昵称 · /bind 昵称 friend|confidant|partner
@@ -2391,7 +2414,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         #af-hud-agent.on { background: var(--af-c-glass-moss); color: var(--af-c-success); border: 1px solid var(--af-c-moss); }
         #af-hud-agent.waiting { background: var(--af-c-glass-wood); color: var(--af-c-danger); border: 1px solid var(--af-c-wood-dark); }
         #af-hud-agent.off { background: var(--af-c-glass-panel); color: var(--af-c-text-dim); border: 1px solid var(--af-c-panel); }
-      #af-map-layers { position: fixed; top: 270px; right: 10px; z-index: 99990; display: flex; gap: 4px; }
+      #af-map-layers { position: fixed; top: 630px; right: 10px; z-index: var(--af-z-rail,99990); display: flex; gap: 4px; }
       #af-map-layers button { cursor: pointer; background: var(--af-c-glass-panel); color: var(--af-c-text-dim);
         border: 1px solid var(--af-c-panel); border-radius: 6px; padding: 3px 8px; font: 11px var(--af-font-px);
         box-shadow: 0 2px 6px var(--af-c-black-40); }
@@ -2875,6 +2898,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     let agentOnline = false, agentNick = '', agentActivity = '', agentWaiting = false;
     window.addEventListener('keydown', (e) => {
       if (!agentOnline || !['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'w', 'a', 's', 'd'].includes(e.key)) return;
+      // 文本框里打字必须放行：托管态下该监听会把 w/a/s/d 全吞掉，
+      // 导致聊天/私聊/API Key 输入框里打不出 deepseek、sk-… 这类字符。
+      const t = e.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       e.preventDefault();
       e.stopImmediatePropagation();
     }, true);
@@ -4694,9 +4721,9 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           border: 1px solid var(--af-c-moss); border-radius: 6px;
           padding: 5px 10px; font: 13px "Microsoft YaHei", sans-serif; box-shadow: 0 2px 6px var(--af-c-black-40); }
         #af-wxdm-btn:hover { background: var(--af-c-glass-solid); }
-        #af-wxdm-panel { position: fixed; right: 10px; top: 602px; z-index: 100001;
+        #af-wxdm-panel { position: fixed; right: 10px; top: auto; bottom: 10px; z-index: var(--af-z-panel-hi,100001);
           display: none; flex-direction: column;
-          width: 360px; max-width: 92vw; height: min(520px, 62vh);
+          width: 360px; max-width: 92vw; height: min(520px, calc(100vh - 20px));
           background: linear-gradient(180deg, var(--af-c-glass-solid), var(--af-c-glass-bg-deep));
           border: 1px solid var(--af-c-edge); border-top: 2px solid var(--af-c-gold);
           border-radius: var(--af-msg-radius); box-shadow: 0 12px 40px var(--af-c-black-70);

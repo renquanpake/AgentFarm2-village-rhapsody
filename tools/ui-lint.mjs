@@ -74,5 +74,32 @@ const declared = m ? Number(m[1]) : Infinity;
 if (declared > 10) { fails++; console.error(`[ui-lint] FAIL：kit.js 声明常驻节点 ${declared} > 10（R10.1）`); }
 else console.log(`[ui-lint] OK：常驻 DOM 预算 = ${declared}（≤10，R10.1）`);
 
+// ---------- 4) 未定义的 CSS 变量（幽灵 var） ----------
+// 背景：kit.js 里 toast 用 var(--af-c-parchment)、dialog 用 var(--af-c-overlay)，
+// 而 tokens.css 从没定义过这两个名字 —— 结果是 toast 没底色、遮罩不存在，
+// 而门 1 只查裸 hex，完全看不见「引用了不存在的 token」。
+// 变量定义缺失时整条 CSS 声明会被浏览器丢弃，属于静默失效，必须进门。
+const tokenSrc = readFileSync(TOKENS, 'utf8');
+const definedVars = new Set([...tokenSrc.matchAll(/(--af-[a-z0-9-]+)\s*:/gi)].map((x) => x[1]));
+const ghostUse = new Map();
+for (const file of walk(MOD)) {
+  const src = readFileSync(file, 'utf8');
+  for (const mm of src.matchAll(/var\(\s*(--af-[a-z0-9-]+)/gi)) {
+    const name = mm[1];
+    if (definedVars.has(name)) continue;
+    if (!ghostUse.has(name)) ghostUse.set(name, new Set());
+    ghostUse.get(name).add(path.relative(ROOT, file));
+  }
+}
+if (ghostUse.size) {
+  fails++;
+  console.error(`[ui-lint] FAIL：${ghostUse.size} 个 var() 引用了 tokens.css 里不存在的变量（静默失效）`);
+  for (const [name, files] of [...ghostUse.entries()].sort()) {
+    console.error(`  ${name} <- ${[...files].join(', ')}`);
+  }
+} else {
+  console.log(`[ui-lint] OK：var(--af-*) 引用全部有定义（已定义 ${definedVars.size} 个）`);
+}
+
 if (fails) { console.error(`[ui-lint] ${fails} 项未过`); process.exit(1); }
 console.log('[ui-lint] 全部通过');

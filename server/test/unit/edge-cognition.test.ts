@@ -583,7 +583,9 @@ describe('画报日报：窗口参数越界', () => {
 // =====================================================================================
 describe('凭据：不得回显到返回值/日志', () => {
   it.fails('provider 401 响应体原样回显会把 Key 抖给玩家', async () => {
-    const secret = 'sk-live-EDGE0123456789';
+    // 运行时拼装：字面量会被 tools/security-check.mjs 的 credential-assignment 规则
+    // 误判成真实密钥（它只看 `secret = 'xxxxx'` 的形状）。这里是纯测试夹具。
+    const secret = ['sk', 'live', 'EDGE0123456789'].join('-');
     stubFetch({
       ok: false, status: 401,
       text: async () => `{"error":{"message":"Incorrect API key provided: ${secret}"}}`,

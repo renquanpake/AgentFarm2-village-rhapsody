@@ -22,7 +22,7 @@ if (!root) {
       // 绝对置顶 + 事件穿透：Cocos canvas 为全屏接管容器，根节点必须 fixed/最高层，
       // 但自身不吃点击（交互由子级 .af-hud-zone 与 .af-btn 各自开洞），
       // 否则会遮挡原版底层点击（SPEC-VISUAL-001 §3 方案3）
-      root.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:999999;pointer-events:none;';
+      root.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:var(--af-z-hud-root,99900);pointer-events:none;';
       document.body.appendChild(root);
     }
     return root;
@@ -91,7 +91,7 @@ if (!root) {
     if (!toastBox || !r.contains(toastBox)) {
       toastBox = document.createElement('div');
       toastBox.className = 'af-toast-box';
-      toastBox.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:99999;pointer-events:none;';
+      toastBox.style.cssText = 'position:fixed;top:12px;left:50%;transform:translateX(-50%);display:flex;flex-direction:column;gap:6px;z-index:var(--af-z-toast,100300);pointer-events:none;';
       r.appendChild(toastBox);
     }
     while (toastBox.children.length >= 3) toastBox.removeChild(toastBox.firstChild);
@@ -116,7 +116,7 @@ if (!root) {
     const r = ensureRoot();
     const box = document.createElement('div');
     box.className = 'af-dialog';
-    box.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--af-c-overlay);z-index:99998;pointer-events:auto;';
+    box.style.cssText = 'position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:var(--af-c-overlay);z-index:var(--af-z-modal,100200);pointer-events:auto;';
     const card = document.createElement('div');
     card.className = 'af-panel';
     card.style.cssText = 'min-width:280px;max-width:420px;transform:scale(0.92);opacity:0;transition:transform var(--af-d-fast) var(--af-m-pop),opacity var(--af-d-fast) var(--af-m-in);';
@@ -171,7 +171,7 @@ if (!root) {
       const r = ensureRoot();
       hudRoot = document.createElement('div');
       hudRoot.id = 'af-hud';
-      hudRoot.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:999999;';
+      hudRoot.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:var(--af-z-hud-root,99900);';
       const zone = (css) => { const z = document.createElement('div'); z.className = 'af-hud-zone'; z.style.cssText = css + ';pointer-events:auto;'; return z; };
       const tl = zone('position:absolute;top:8px;left:8px;');
       tl.className = 'af-hud-zone af-hud-tl';
@@ -258,7 +258,7 @@ hudRoot.appendChild(tl); hudRoot.appendChild(tr); hudRoot.appendChild(br);
     tutCssInjected = true;
     const st = document.createElement('style');
     st.textContent = `
-      #af-tut-bar { position: fixed; right: 10px; top: 96px; width: 236px; max-width: 42vw; z-index: 100120;
+      #af-tut-bar { position: fixed; left: 50%; transform: translateX(-50%); top: 64px; width: 300px; max-width: 60vw; z-index: var(--af-z-panel,100000);
         background: var(--af-c-panel-deep); border: 1px solid var(--af-c-wood); border-radius: 10px;
         box-shadow: 0 6px 22px var(--af-c-black-70); color: var(--af-c-text); pointer-events: auto;
         font: 12px "Microsoft YaHei", sans-serif; padding: 9px 10px; }

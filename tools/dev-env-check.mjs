@@ -107,8 +107,16 @@ if (existsSync(cacheRoot)) {
     }
   }
 }
+// 系统级浏览器也要认：不应强制把 300MB 浏览器再下一份到 ~/.cache/puppeteer。
+// 顺序：AF_CHROME 显式指定 > puppeteer 缓存 > 系统 PATH 里的 chromium/chrome。
+const sysCandidates = [
+  process.env.AF_CHROME,
+  '/usr/bin/chromium', '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable',
+].filter((p) => !!p && existsSync(p));
+if (sysCandidates.length) found.unshift(sysCandidates[0]);
 if (found.length) {
-  for (const p of found) ok(`发现 ${p}`);
+  for (const p of new Set(found)) ok(`发现 ${p}`);
   const newest = found[found.length - 1];
   console.log(`\n  工具里的 AF_CHROME 默认值写的是 chrome-154，本机未必存在。用这个：`);
   console.log(`  export AF_CHROME=${newest}`);
