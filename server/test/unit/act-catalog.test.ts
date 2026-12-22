@@ -7,12 +7,15 @@ import { fileURLToPath } from 'node:url';
 import { ACT_CATALOG, ACT_NAMES, DIRECT_MESSAGES, catalogText, catalogNotice } from '../../src/world/act-catalog.ts';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '../../..');
+// P0-2b：农事五动作执行体已迁至 world/act-service.ts，ws.ts 保留未迁移分支（chop/place/move_to…）。
+// 事实源 = 两个文件里真实存在的 action === 'x' 分支并集。
 const WS_SRC = fs.readFileSync(path.join(ROOT, 'server/src/gateway/ws.ts'), 'utf8');
+const ACT_SRC = fs.readFileSync(path.join(ROOT, 'server/src/world/act-service.ts'), 'utf8');
 
-/** ws.ts 里真实存在的 act 分支名（唯一事实源是代码，不是手抄清单） */
+/** ws.ts / act-service.ts 里真实存在的 act 分支名（唯一事实源是代码，不是手抄清单） */
 function branchNamesInSource(): string[] {
   const out = new Set<string>();
-  for (const m of WS_SRC.matchAll(/action === '([a-z_]+)'/g)) out.add(m[1]);
+  for (const src of [WS_SRC, ACT_SRC]) for (const m of src.matchAll(/action === '([a-z_]+)'/g)) out.add(m[1]);
   return [...out].sort();
 }
 

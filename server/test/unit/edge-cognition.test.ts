@@ -259,7 +259,7 @@ describe('预算：用尽后是否真的阻断 LLM 调用', () => {
 // 3. 并发：同一 tick 的 N 个请求能否绕过闸
 // =====================================================================================
 describe('预算：并发请求绕过', () => {
-  it.fails('预算只剩 1% 时同一 tick 的 100 个并发请求不得全部放行', () => {
+  it('预算只剩 1% 时同一 tick 的 100 个并发请求不得全部放行（预检即预留）', () => {
     const d = harness().db; // 全量 schema：routeForAgent 会查 llm_keys
     const uid = nextUid();
     setBudget('1000');
@@ -299,7 +299,7 @@ describe('预算：并发请求绕过', () => {
 // 4. 计量口径：provider 不给 usage 时预算会不会永远为 0
 // =====================================================================================
 describe('计量：provider 不返回 usage', () => {
-  it.fails('响应体缺 usage 时预算仍须累计（否则闸永不触发）', async () => {
+  it('响应体缺 usage 时预算仍须累计（completion 文本长度估算兜底）', async () => {
     const { app, db } = llmApp();
     const uid = nextUid();
     setBudget('10');
@@ -330,7 +330,7 @@ describe('LLM 返回格式异常', () => {
     db.close();
   });
 
-  it.fails('content 为空串必须归一化为 null（否则对话区出现空白回复）', async () => {
+  it('content 为空串归一化为 null（空白回复不再透传成对话气泡）', async () => {
     const { app, db } = llmApp();
     const uid = nextUid();
     setBudget('100000');
@@ -343,7 +343,7 @@ describe('LLM 返回格式异常', () => {
     db.close();
   });
 
-  it.fails('密文不可解密（AF_AES_KEY 轮换/密文损坏）时 chat 必须降级而非抛错', async () => {
+  it('密文不可解密（AF_AES_KEY 轮换/密文损坏）时 chat 降级而非抛错', async () => {
     const { app, db } = llmApp();
     const uid = nextUid();
     setBudget('100000');
@@ -582,7 +582,7 @@ describe('画报日报：窗口参数越界', () => {
 // 10. 凭据回显
 // =====================================================================================
 describe('凭据：不得回显到返回值/日志', () => {
-  it.fails('provider 401 响应体原样回显会把 Key 抖给玩家', async () => {
+  it('provider 401 响应体脱敏（Key 不回显给玩家）', async () => {
     // 运行时拼装：字面量会被 tools/security-check.mjs 的 credential-assignment 规则
     // 误判成真实密钥（它只看 `secret = 'xxxxx'` 的形状）。这里是纯测试夹具。
     const secret = ['sk', 'live', 'EDGE0123456789'].join('-');
@@ -616,7 +616,7 @@ describe('凭据：不得回显到返回值/日志', () => {
 // 11. 托管子进程：预算闸是否覆盖真正的烧钱方
 // =====================================================================================
 describe('托管子进程与预算闸', () => {
-  it.fails('启动托管前必须判每日预算（子进程拿的是明文 Key）', () => {
+  it('启动托管前判每日预算（子进程拿的是明文 Key）', () => {
     const managed = fs.readFileSync(fileURLToPath(new URL('../../src/cognition/managed.ts', import.meta.url)), 'utf8');
     // managed.ts:74-87 把解密后的 Key 灌进子进程 env，子进程（tools/game-agent.mjs:140）
     // 直接连 provider —— 服务端预算闸（router.ts:116）对此完全不可见，用量也不落 llm_usage。

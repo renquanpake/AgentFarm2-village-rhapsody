@@ -54,6 +54,16 @@ export const GameSpectateMsg = z.object({ t: z.literal('spectate'), watch: txt }
 export type GameSpectateMsgT = z.infer<typeof GameSpectateMsg>;
 export const GameUnspectateMsg = z.object({ t: z.literal('unspectate') }).passthrough();
 export type GameUnspectateMsgT = z.infer<typeof GameUnspectateMsg>;
+// P0-2b：玩家通道放开 act（白名单五动作：till/plant/water/harvest/buy；trade/fish/chop/mine/管理类不放开）。
+// action 强枚举，坐标/道具字段宽松（num 容错字符串数字），其余字段 passthrough。
+export const GameActMsg = z.object({
+  t: z.literal('act'),
+  action: z.enum(['till', 'plant', 'water', 'harvest', 'buy']),
+  seq: num,
+  x: num, y: num,
+  itemId: num, seed: num, count: num,
+}).passthrough();
+export type GameActMsgT = z.infer<typeof GameActMsg>;
 
 export const GameMsg = z.union([
   GameJoinMsg, GameSaveMsg, GameMoveMsg, GameChatMsg,
@@ -61,7 +71,7 @@ export const GameMsg = z.union([
   GameTaskListMsg, GameAgentMsgMsg,
   GameDmSendMsg, GameDmLogMsg, GameDmUnlockedMsg,
   GameAgentInterruptMsg, GameAgentResumeMsg, GameAgentArriveMsg,
-  GameSpectateMsg, GameUnspectateMsg,
+  GameSpectateMsg, GameUnspectateMsg, GameActMsg,
 ]);
 export type GameMsgT = z.infer<typeof GameMsg>;
 

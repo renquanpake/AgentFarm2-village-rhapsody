@@ -93,8 +93,10 @@ export function runMigrations(state: WorldState, fromVersion: number, log: (msg:
     v = Math.max(v, m.to);
   }
   state.globals.set(SAVE_VERSION_KEY, { val: SAVE_VERSION });
+  // P0-5（B2）：版本号回写无条件落盘 —— 此前只在 applied.length 时 persist，
+  // 「flag 齐全但没有 afSaveVersion」的历史档永远停在旧版本号，每次重启重复评估迁移。
+  state.persist();
   if (applied.length) {
-    state.persist();
     log(`[migrate] 存档 v${fromVersion} -> v${SAVE_VERSION}：应用 ${applied.join(', ')}${skipped.length ? `；跳过 ${skipped.join(', ')}` : ''}`);
   }
   return { from: fromVersion, to: SAVE_VERSION, applied, skipped };

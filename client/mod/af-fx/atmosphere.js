@@ -88,7 +88,10 @@
     } catch (e) { console.warn('[AFATMO] overlay 注入跳过:', e.message); }
   }
 
-  /** 夜间灯笼光晕（R6.4：程序生成径向渐变贴图，挂光晕节点） */
+  /** 夜间灯笼光晕（R6.4：程序生成径向渐变贴图，挂光晕节点）
+   *  P1-5 降级：headless / 不支持 tex.init 的 Cocos 构建（实测曾报
+   *  `tex.init is not a function`）—— 先做能力探测，缺能力静默跳过（不炸控制台），
+   *  只有真正的意外异常才 warn。 */
   function applyLanternGlow(night, art) {
     try {
       const root = sceneRoot();
@@ -99,6 +102,8 @@
         return;
       }
       if (glowNodes.size) return;
+      // 能力探测：无头环境/精简构建可能整类缺失 Texture2D —— 条件关闭
+      if (typeof window.cc.Texture2D !== 'function' || typeof window.cc.Sprite !== 'function') return;
       // 单色径向 alpha 贴图（程序生成，不生图）
       const S = 64;
       const cvs = document.createElement('canvas');
@@ -110,7 +115,9 @@
       cx.fillStyle = grad;
       cx.fillRect(0, 0, S, S);
       const tex = new window.cc.Texture2D();
-      tex.init(cvs);
+      if (typeof tex.init === 'function') tex.init(cvs);
+      else if (tex && typeof tex.initWithElement === 'function') tex.initWithElement(cvs);
+      else return; // 不支持贴图初始化：静默降级（光晕缺失不影响游戏）
       // 为场景内灯笼资产（名含 lantern/deng 或 af-art 灯笼）挂光晕子节点
       const found = [];
       root.walk((n) => {
@@ -127,7 +134,12 @@
         glowNodes.set(ln.uuid, g);
       }
       void art;
-    } catch (e) { console.warn('[AFATMO] 光晕注入跳过:', e.message); }
+    } catch (e) {
+      // 能力缺失类静默；其余意外异常保留一条 warn 便于排查
+      if (!/is not a function|not a constructor|undefined/i.test(String(e && e.message))) {
+        console.warn('[AFATMO] 光晕注入跳过:', e && e.message);
+      }
+    }
   }
 
   /** 主角待机呼吸（R7.2：1-2px 等效幅度；用 scale 微脉动实现——不碰位置，避免与原版位置管理竞争） */
@@ -159,8 +171,11 @@
   window.AFATMO = {
     tintOf, compositeTint,
     SEASON_TINT, WEATHER_TINT, TIME_STOPS,
+    disabled: false, // 条件关闭开关（P1-5：headless/不支持时置位，整层静默停用）
+    disable() { AFATMO.disabled = true; },
     update(hour, season, weather, opts = {}) {
       try {
+        if (AFATMO.disabled || opts.disabled) return; // 条件关闭：静默跳过，不炸控制台
         const tint = compositeTint(hour, season, weather);
         applyOverlay(tint);
         applyLanternGlow(weather === 'storm' ? false : hour >= 19 || hour < 5, opts.art);

@@ -2,13 +2,14 @@
 // 事故背景：R1 要求「多个玩家各有家」，但场景 1 只有原版单人 29x29 网格，
 // 第 2+ 名玩家与第 1 名共用同一片家门口 —— 房子没有私有可言。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
   loadHomeSlots, slotOfPlayer, inSlotRect, homeSlotViolation, homeSpawnPx,
 } from '../../src/world/spawn-slots.ts';
 
-const DATA = path.resolve(new URL('../../../data', import.meta.url).pathname);
+const DATA = path.resolve(fileURLToPath(new URL('../../../data', import.meta.url)));
 const doc = loadHomeSlots(DATA);
 
 describe('场景 1 槽位数据', () => {

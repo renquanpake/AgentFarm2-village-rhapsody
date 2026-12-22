@@ -195,7 +195,8 @@ function bumpProgress(t: AfTasks, s: ChainStage, n: number): number {
   return cur;
 }
 
-/** 任务进度 +1（完成时发奖励进背包并推 task_done）；任务链与旧扁平任务同时推进 */
+/** 任务进度 +1（完成时发奖励进背包并推 task_done）；任务链与旧扁平任务同时推进
+ *  P1-1 契约 2：完成/奖励文案同时进 taskRewardsOf 缓冲 —— 流水 detail 要答「任务奖励多少」 */
 export function taskCount(state: WorldState, tables: Tables, uid: string, type: string, n = 1): void {
   try {
     const pm = state.playersDb.get(uid);
@@ -260,9 +261,20 @@ export function taskCount(state: WorldState, tables: Tables, uid: string, type: 
       for (const m of [...msgs, ...(completed ? [completed] : [])]) p.ws.send(JSON.stringify({ t: 'task_done', msg: m }));
     }
     for (const m of msgs) log.write('info', 'tasks', `[task] ${uid} ${m}`);
+    // P1-1 契约 2：奖励文案进缓冲 —— 流水 detail 要答「任务奖励多少」（读即清）
+    const rewardMsgs = [...msgs, ...(completed ? [completed] : [])];
+    if (rewardMsgs.length) REWARD_BUF.set(uid, rewardMsgs);
   } catch (e) {
     log.write('warn', 'tasks', '[task] count err:', { err: (e as Error).message });
   }
+}
+
+/** 本次 taskCount 触发的任务完成/奖励文案（读即清；行为流水 detail 装配用） */
+const REWARD_BUF = new Map<string, string[]>();
+export function taskRewardsOf(uid: string): string[] {
+  const arr = REWARD_BUF.get(uid) || [];
+  REWARD_BUF.delete(uid);
+  return arr;
 }
 
 export function taskRewardName(tables: Tables, id: number): string {

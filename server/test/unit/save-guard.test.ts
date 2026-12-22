@@ -90,14 +90,16 @@ describe('字段白名单与观测', () => {
     expect(v.reason).toBe('unknown-key');
   });
 
-  it('uid 含下划线时 bucketOf 切错名字 -> 护栏仍拒写（防绕过）', () => {
-    // bucketOf 用 lastIndexOf('_') 切名：`settingData_u_test_a` 会被切成 `settingData_u_test`，
-    // 白名单查不到即拒写 —— 方向是安全的（拒 > 误放），生产 uid 为 hex 不含下划线
-    const b = bucketOf('settingData_u_test_a');
-    expect(b[1]).toBe('settingData_u_test');
-    const v = guardSaveKey(b[1], b[0], { hello: 1 }, undefined);
-    expect(v.allow).toBe(false);
-    expect(v.reason).toBe('unknown-key');
+  it('uid 含下划线按注册名归位（P0-5/A4 修复后：不再切错名字）', () => {
+    // 旧实现 bucketOf 用 lastIndexOf('_') 切名：`settingData_u_test_a` 被切成
+    // 假名 `settingData_u_test`（未注册 -> 拒写）。A4 修复后从右往左找注册名：
+    // 正确路由到 settingData（客户端自有键，放行），转义编码 settingData_u_test__a 读回同 uid。
+    expect(bucketOf('settingData_u_test_a')).toEqual(['player', 'settingData']);
+    expect(bucketOf('settingData_u_test__a')).toEqual(['player', 'settingData']);
+    const v = guardSaveKey('settingData', 'player', { hello: 1 }, undefined);
+    expect(v.allow).toBe(true);
+    // 未注册的自造名仍然拒写（白名单不放松）
+    expect(guardSaveKey('zzzSelfMadeKey', 'player', { coins: 1e9 }, undefined).reason).toBe('unknown-key');
   });
 
   it('超大值拒写', () => {

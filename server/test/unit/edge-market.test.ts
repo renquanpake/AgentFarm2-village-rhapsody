@@ -7,6 +7,7 @@
 // 因为做市冷启动的价格档位依赖 data/economy-tables.json 的 basePrice 覆盖值；
 // market.test.ts 用临时空 data 目录 -> 所有物品回落 basePrice=50，正好绕开低价物品的档位问题。
 import { describe, it, expect, afterAll } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,7 +23,7 @@ import { TRADE_FEE_RATE, moneySupplyOf, computeInflation } from '../../src/marke
 import { tryClaim, holderOf, claimsOf } from '../../src/world/claims.ts';
 import { openLease, care, tickLease, regrow, leaseOf } from '../../src/world/lease.ts';
 
-const REPO_DATA = new URL('../../..', import.meta.url).pathname + 'data';
+const REPO_DATA = path.join(fileURLToPath(new URL('../../..', import.meta.url)), 'data');
 const DAY_MS = 86_400_000;
 
 const dirs: string[] = [];

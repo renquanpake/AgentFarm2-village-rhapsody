@@ -79,7 +79,7 @@ const countItem = (obs, id) => (obs?.backpack || []).find(x => x.id === id)?.num
 /** 找一块可操作的地：优先未犁可耕地，其次已犁地块，最后任意可耕地（围绕当前位置） */
 function findTillCell(obs) {
   if (obs?.tillableNear?.length) return obs.tillableNear[0];
-  if (obs?.plotsNear?.length) return obs.plotsNear.find(p => !p.planted) || obs.plotsNear[0];
+  if (obs?.plotsNear?.length) return obs.plotsNear.find(p => !p.cname) || obs.plotsNear[0];
   return null;
 }
 
@@ -150,7 +150,7 @@ const exec = {
     return { done: r.ok, why: r.msg };
   },
   async plant(o) {
-    const c = (o?.plotsNear || []).find(p => !p.planted);
+    const c = (o?.plotsNear || []).find(p => !p.cname);
     if (!c) return { done: false, why: '附近没有已犁未种的地块' };
     // 种子：优先背包里的（36 小麦 / 38 土豆 / 96 胡萝卜），没有就买
     const seed = [96, 38, 36].find(id => hasItem(o, id));
@@ -166,13 +166,13 @@ const exec = {
     return { done: r.ok, why: r.msg };
   },
   async water(o) {
-    const c = (o?.plotsNear || []).find(p => p.planted && p.status && p.status.includes('未成熟'));
+    const c = (o?.plotsNear || []).find(p => p.cname && !p.ready);
     if (!c) return { done: false, why: '附近没有未成熟作物（需先种下且未到成熟）' };
     const r = await A.call('water', { x: c.px, y: c.py });
     return { done: r.ok, why: r.msg };
   },
   async harvest(o) {
-    const c = (o?.plotsNear || []).find(p => p.status === '成熟可收');
+    const c = (o?.plotsNear || []).find(p => p.ready);
     if (!c) return { done: false, why: '附近没有成熟作物（生长需 1 个游戏日）' };
     const r = await A.call('harvest', { x: c.px, y: c.py });
     return { done: r.ok, why: r.msg };

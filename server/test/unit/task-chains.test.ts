@@ -2,6 +2,7 @@
 // 事故背景：任务是 10 条无先后关系的孤立项（审计：新手第一天可玩完全部内容），
 // give/bind 对 Agent 恒不可完成（动作只在 /ws 人类通道）。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import { Tables } from '../../src/world/tables.ts';
 import { tasksOf, taskCount, taskView, chainsOf, playerDay, type TaskChain } from '../../src/world/tasks.ts';
 import path from 'node:path';
 
-const DATA = path.resolve(new URL('../../../data', import.meta.url).pathname);
+const DATA = path.resolve(fileURLToPath(new URL('../../../data', import.meta.url)));
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'af-tasks-'));

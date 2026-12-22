@@ -121,9 +121,22 @@ export class EventLog {
 
   /** 追加事件（同事务语义：单行写入即提交；WAL 保证崩溃安全） */
   append(type: string, actor: string | null, payload: Record<string, unknown>, seed: number | null = null): GameEvent {
+    // P0-5（D2）：EventSchemas 接入 append —— 畸形载荷此前静默入库，回放把缺字段
+    // 洗成 null/NaN 覆盖既有值。校验失败显式告警（审计仍入库留痕），下游 applyEvent
+    // 对缺字段做部分更新（不覆盖既有值）。
+    const schema = EventSchemas[type];
+    if (schema) {
+      const r = schema.safeParse(payload);
+      if (!r.success) {
+        log.write('warn', 'events', `[events] 事件 ${type} 载荷不合 schema（告警后仍入库留痕）：${r.error.issues.map(i => `${i.path.join('.') || '(root)'}=${String(i.message)}`).join('; ')}`);
+      }
+    }
     const ev: GameEvent = { seq: this.lastSeq + 1, ts: Date.now(), type, actor, payload, seed };
-    this.stmtAppend!.run(ev.ts, ev.type, ev.actor, JSON.stringify(ev.payload), seed);
-    this.lastSeq = ev.seq;
+    const info = this.stmtAppend!.run(ev.ts, ev.type, ev.actor, JSON.stringify(ev.payload), seed);
+    // P0-5（D1）：seq 以落库为准（表 AUTOINCREMENT）—— 内存 lastSeq+1 推算在
+    // 多写入者（同库两个 EventLog / 崩溃恢复）下会重号，返回的 seq 必须等于落库 seq。
+    const row = this.db.prepare('SELECT seq FROM events WHERE rowid = ?').get(Number(info.lastInsertRowid)) as { seq: number } | undefined;
+    if (row) { ev.seq = row.seq; this.lastSeq = row.seq; }
     // 事件自动快照（每 N 个）
     if (this.opts.snapshotEvery > 0 && ev.seq % this.opts.snapshotEvery === 0) {
       this.takeSnapshot();

@@ -1,7 +1,5 @@
 // gateway/ws.ts —— WebSocket 双通道：/ws 游戏通道 + /agent 外部 agent 通道（协议与 legacy 逐条等价）
 import type WebSocket from 'ws';
-import { readFileSync, statSync } from 'node:fs';
-import path from 'node:path';
 import type { App } from '../app.ts';
 import type { WorldState } from '../persistence/state.ts';
 import { bucketOf, type AgentRoute } from '../persistence/state.ts';
@@ -13,11 +11,12 @@ import {
   trackSceneTogether, registerScenePeer, dropScenePeer, resolveOnlineUid, resolveAnyUid,
   RELATION_DEFS,
 } from '../world/social.ts';
-import { TASK_DEFS, tasksOf, taskCount, taskView } from '../world/tasks.ts';
+import { TASK_DEFS, tasksOf, taskCount, taskView, taskRewardsOf } from '../world/tasks.ts';
 import { socialGive, socialBind, agentGreet, agentCompanionBond, agentFallout } from '../world/social-actions.ts';
+// P0-2b：共享 Action Service（玩家 /act 与 Agent act 同源执行；shopOf/tutStepsOf/SILENT_OPS 一并抽出共用）
+import { executeActorAction, PLAYER_ACTIONS, shopOf, tutStepsOf, SILENT_OPS } from '../world/act-service.ts';
 import { actSteal, actClear } from '../world/malice.ts';
 import { recordFact } from '../world/social-facts.ts';
-import { rollQuality, QUALITY_CN } from '../world/quality.ts';
 import { loadHomeSlots, homeSlotViolation, homeSpawnPx, slotOfPlayer, type HomeSlotDoc } from '../world/spawn-slots.ts';
 
 /** FNV-1a 32 位（确定性 hash，社交选择支/品质共用口径） */
@@ -36,26 +35,25 @@ function homeSlots(dataDir: string): HomeSlotDoc | null {
 }
 import { onboardingCount, onboardingView } from '../world/onboarding.ts';
 import { seasonEventsView } from '../world/season-events.ts';
-import { metricsAction, metricsSessionStart, metricsSessionEnd } from '../world/metrics.ts';
+import { metricsAction, metricsActionFailure, metricsSessionStart, metricsSessionEnd } from '../world/metrics.ts';
 import { guardSaveKey, guardTeleport } from '../world/save-guard.ts';
-import { recordAgentOp, recapView, opsOf } from '../world/agent-log.ts';
+import { recordAgentOp, recapView, opsOf, buildOpDetail } from '../world/agent-log.ts';
 import { pushAgentMail, agentMailOf, pushAsk, asksOf, ASK_KEY } from '../world/agent-mail.ts';
 
-// 查询类动作不写行为流水（否则「看流水」本身会污染流水，问答里出现「他刚看了流水」）
-const SILENT_OPS = new Set(['recap', 'mail', 'reply', 'observe', 'inbox', 'chat_log', 'dm_log', 'agent_move_state']);
+// 查询类动作不写行为流水（定义已随 P0-2b 抽到 world/act-service.ts，两通道共用同一份）
 import { economyHookEnabled, economyHookFrozenMsg } from '../world/economy-gates.ts';
-import { worldPlants, worldPlots, worldSprinklers, growPlants, plantAtWorld, cropAtWorld, knapAdd, knapHas, knapSub, treeOf, nextPlantUid, soilAt, waterAt, plotAt, sowBlockedByOtherOwner } from '../world/farm.ts';
-import { PLANT_CROPS, pickWeighted, FISH_POOL, MINE_POOL } from '../world/tables.ts';
+import { worldPlants, worldPlots, worldSprinklers, growPlants, knapAdd, knapHas, knapSub, treeOf, waterAt, plotAt } from '../world/farm.ts';
+import { pickWeighted, FISH_POOL, MINE_POOL } from '../world/tables.ts';
 import { catalogNotice } from '../world/act-catalog.ts';
 import { npcDialoguePrompt } from '../world/dialogue-prompt.ts';
-import { tutorialAct, tutorialProgress, tutorialSteps } from '../world/tutorial.ts';
+import { tutorialAct, tutorialProgress } from '../world/tutorial.ts';
 import { rulesPrompt } from '../world/rules-prompt.ts';
 import { freshSeed, pickWeightedSeeded } from '../world/rng.ts';
 import { WORLD_KEYS } from '../persistence/state.ts';
-import { doBuy, doRecycle, shopTable } from '../market/shop.ts';
+import { doRecycle } from '../market/shop.ts';
 import { bfsPath, nearestReachable, blockedAt, blockedHouse, normXY } from '../navigation/grid.ts';
-import { navGridFromTables } from '../navigation/navgen.ts';
-import { applyRoads, roadOf, type RoadLine } from '../navigation/roads.ts';
+import { navOf, portalsOf } from '../navigation/nav-of.ts';
+import { roadOf } from '../navigation/roads.ts';
 import { municipalOf, buildingTargetOf } from '../navigation/municipal.ts';
 import { astarClearance, checkArrive, snapInteraction, planRoute } from '../navigation/hpath.ts';
 import { cellKindOf, bestStandCell, moveFailMsg, actionPrecheck } from '../navigation/reloc.ts';
@@ -73,94 +71,18 @@ import { openLease, care as careLease, tickLease as tickLeaseClock, regrow as re
 import { tryClaim, release as releaseClaim, claimsOf as myClaims, holderOf as claimHolder, type ClaimKind } from '../world/claims.ts';
 import type { AgentPos } from '../types.ts';
 import { observeState } from '../cognition/observe.ts';
+import { agentDisplayName } from '../world/habits.ts';
 import { notePlayerOp, publishAgentActivityGlobal } from '../cognition/managed.ts';
 import { validateTradePlace, tradeReceipt } from './trade-guard.ts';
 import { nickOf } from './ui-api.ts';
 
-// 模块级共享（与 legacy 等价：shop 价目表启动时算一次）
-let shopCache: { tables: App['tables']; table: Record<number, Array<[number, number]>> } | null = null;
-// P4 教程步骤表缓存（每次 act 都读 JSON 会把热路径拖慢；换档/换 tables 时失效）
-let tutCache: { tables: App['tables']; steps: ReturnType<typeof tutorialSteps> } | null = null;
-function tutStepsOf(app: App): ReturnType<typeof tutorialSteps> {
-  if (!tutCache || tutCache.tables !== app.tables) tutCache = { tables: app.tables, steps: tutorialSteps(app.tables) };
-  return tutCache.steps;
-}
-export function shopOf(app: App): Record<number, Array<[number, number]>> {
-  if (!shopCache || shopCache.tables !== app.tables) shopCache = { tables: app.tables, table: shopTable(app.tables) };
-  return shopCache.table;
-}
+// 模块级共享（shop 价目表 / 教程步骤表缓存已随 P0-2b 抽到 world/act-service.ts，两通道共用）
+
 
 // ---------- 工具 ----------
 
-// B6/D6 导航：村景 = 运行时由 tables 构建（含水层）；其余场景 = data/nav/nav-<map>.json（build-scene-collisions 生成）
-let navCache: { tables: App['tables']; roadsMtime: number; nav: ReturnType<typeof navGridFromTables> } | null = null;
-let sceneNavFileCache: { file: string; mtimeMs: number; nav: ReturnType<typeof navGridFromTables> | null } | null = null;
-let sceneNameCache: { file: string; mtimeMs: number; byScene: Map<number, string> } | null = null;
-let portalsCache: { file: string; mtimeMs: number; portals: import('../navigation/navgen.ts').Portal[] } | null = null;
-function readNavJson(file: string): { mtimeMs: number; data: unknown | null } {
-  try {
-    const st = statSync(file);
-    return { mtimeMs: st.mtimeMs, data: JSON.parse(readFileSync(file, 'utf8')) };
-  } catch { return { mtimeMs: 0, data: null }; }
-}
-/** 村景市政路网（data/roads.json "2"）：mtime 缓存，applyRoads 写 kind=4 路格 */
-function villageRoads(app: App): { roads: RoadLine[]; mtimeMs: number } {
-  const file = path.join(app.dataDir, 'roads.json');
-  const r = readNavJson(file);
-  const doc = r.data as { '2'?: { roads?: RoadLine[] } } | null;
-  return { roads: doc?.['2']?.roads ?? [], mtimeMs: r.mtimeMs };
-}
-/** sceneType -> 场景 nav-grid（village=运行时构建+市政路；其余读 data/nav/nav-<map>.json；无数据 null） */
-function navOf(app: App, scene?: number): ReturnType<typeof navGridFromTables> | null {
-  if (scene === undefined || scene === 2) {
-    const vr = villageRoads(app);
-    if (!navCache || navCache.tables !== app.tables || navCache.roadsMtime !== vr.mtimeMs) {
-      const nav = navGridFromTables(app.tables);
-      if (vr.roads.length) applyRoads(nav, vr.roads);
-      navCache = { tables: app.tables, roadsMtime: vr.mtimeMs, nav };
-    }
-      return navCache.nav;
-  }
-  const navDir = path.join(app.dataDir, 'nav');
-  const regFile = path.join(navDir, 'scenes.json');
-  if (!sceneNameCache || sceneNameCache.mtimeMs !== readNavJson(regFile).mtimeMs || !sceneNameCache.file.startsWith(navDir)) {
-    const r = readNavJson(regFile);
-    const byScene = new Map<number, string>();
-    const reg = r.data as { scenes?: Array<{ scene?: number; name?: string }> } | null;
-    for (const e of reg?.scenes || []) if (typeof e.scene === 'number' && e.name) byScene.set(e.scene, e.name);
-    sceneNameCache = { file: regFile, mtimeMs: r.mtimeMs, byScene };
-  }
-  const mapName = sceneNameCache!.byScene.get(scene);
-  if (!mapName) return null;
-  // B4：场景 1 优先用槽位化导航（多槽纵向拼接 + 槽间阻挡），无则回落单槽
-  const file = (scene === 1 && homeSlots(app.dataDir))
-    ? path.join(navDir, 'nav-zhujuejia-slots.json')
-    : path.join(navDir, `nav-${mapName}.json`);
-  const r = readNavJson(file);
-  if (!sceneNavFileCache || sceneNavFileCache.file !== file || sceneNavFileCache.mtimeMs !== r.mtimeMs) {
-    sceneNavFileCache = { file, mtimeMs: r.mtimeMs, nav: r.data as ReturnType<typeof navGridFromTables> | null };
-  }
-  return sceneNavFileCache.nav;
-}
-/** D6 全量门户图（data/nav/portals.json：sceneType -> 门户数组） */
-export function portalsOf(app: App): import('../navigation/navgen.ts').Portal[] {
-  const file = path.join(app.dataDir, 'nav', 'portals.json');
-  const r = readNavJson(file);
-  if (!portalsCache || portalsCache.file !== file || portalsCache.mtimeMs !== r.mtimeMs) {
-    const flat: import('../navigation/navgen.ts').Portal[] = [];
-    const doc = r.data as Record<string, unknown> | null;
-    if (doc) for (const [k, v] of Object.entries(doc)) {
-      if (k === 'note' || !Array.isArray(v)) continue;
-      for (const p of v as Array<Partial<import('../navigation/navgen.ts').Portal>>) {
-        if (typeof p.scene === 'number' && typeof p.toScene === 'number') {
-          flat.push({ scene: p.scene, toScene: p.toScene, x: Number(p.x ?? 0), y: Number(p.y ?? 0), passage: p.passage });
-        }
-      }
-    }
-    portalsCache = { file, mtimeMs: r.mtimeMs, portals: flat };
-  }
-  return portalsCache!.portals;
-}
+// B6/D6 导航格缓存（navOf/portalsOf 已抽到 navigation/nav-of.ts，P0-2b：act-service 共用同一份缓存）
+
 function sendTo(p: { ws: WebSocket }, obj: unknown): void {
   if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(obj));
 }
@@ -478,9 +400,9 @@ export function gameConn(app: App, ws: WebSocket, url?: URL | null): void {
           let set = state.ciObs.get(uid);
           if (!set) { set = new Set(); state.ciObs.set(uid, set); }
           set.add(ws);
-          send({ t: 'welcome', uid, ci: true, players: Array.from(state.online.values()).map(p => ({ uid: p.uid, nick: p.nick, scene: p.scene, x: p.x, y: p.y })) });
+          send({ t: 'welcome', uid, ci: true, players: Array.from(state.online.values()).map(p => ({ uid: p.uid, nick: p.nick, scene: p.scene, x: p.x, y: p.y })), capabilities: { playerAct: true, actions: ['till', 'plant', 'water', 'harvest', 'buy'] } });
           const myAgent = app.agentSockets.has(uid);
-          send({ t: 'agent_status', online: myAgent, nick: myAgent ? nick : null });
+          send({ t: 'agent_status', online: myAgent, nick: myAgent ? nick : null, displayName: myAgent ? agentDisplayName(app, uid) : null });
           log.write('info', 'ws', `[join:ci] ${uid} (${nick}) 旁路观察，在线:${state.online.size}`);
           break;
         }
@@ -502,9 +424,13 @@ const initY = (msg.y as number | undefined) ?? (typeof savedPos?.y === 'number' 
 state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
         // 跟踪同场景共处（自动 DM 解锁）
         for (const [k, o] of state.online) if (k !== uid && o.scene === state.online.get(uid)!.scene) registerScenePeer(state, uid, k, o.scene);
-        send({ t: 'welcome', uid, players: Array.from(state.online.values()).map(p => ({ uid: p.uid, nick: p.nick, scene: p.scene, x: p.x, y: p.y })) });
+        // P0-2b 能力协商握手：玩家通道 welcome 统一携带 capabilities（playerAct 已放开为 true，
+        // actions 为玩家通道允许的动作名数组：till/plant/water/harvest/buy）。
+        // 客户端据此把农事/交易按钮置灰并委托 Agent；actions 为玩家通道允许的动作名数组，第一版为空）。
+        // 旧客户端忽略该字段不受影响；Agent 通道 welcome 不加此字段。
+        send({ t: 'welcome', uid, players: Array.from(state.online.values()).map(p => ({ uid: p.uid, nick: p.nick, scene: p.scene, x: p.x, y: p.y })), capabilities: { playerAct: true, actions: ['till', 'plant', 'water', 'harvest', 'buy'] } });
         const myAgent = app.agentSockets.has(uid);
-        send({ t: 'agent_status', online: myAgent, nick: myAgent ? nick : null });
+        send({ t: 'agent_status', online: myAgent, nick: myAgent ? nick : null, displayName: myAgent ? agentDisplayName(app, uid) : null });
         for (const [k, p] of state.online) if (k !== uid) sendTo(p, { t: 'player_join', p: { uid, nick } });
         log.write('info', 'ws', `[join] ${uid} (${nick}) 在线:${state.online.size}`);
         // P4 教程第 1 步（认识你的小人与镜头）：玩家进入世界即视为已看引导（客户端同时会 act onboarding）
@@ -891,6 +817,37 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
         send({ t: 'unspectate_ack' });
         break;
       }
+      // ---------- P0-2b 玩家通道动作（农事五动作，与 Agent 通道同源执行；护栏沿用玩家通道既有模式） ----------
+      case 'act': {
+        const p = state.online.get(uid!);
+        if (!p || p.ws !== ws) break; // 连接身份校验：同 uid 被顶掉后旧连接的写操作失效
+        // 速率护栏：每连接每秒最多 6 条 act（同 move/save 节流模式）
+        const now = Date.now();
+        const win = ((ws as { _actWin?: number[] })._actWin || []).filter(t => now - t < 1000);
+        if (win.length >= 6) {
+          (ws as { _actWin?: number[] })._actWin = win;
+          send({ t: 'act_result', action: String(msg.action || ''), ok: false, code: 'rate-limited', msg: '操作太快啦，稍等一下' });
+          break;
+        }
+        win.push(now);
+        (ws as { _actWin?: number[] })._actWin = win;
+        const action = String(msg.action || '');
+        // 白名单双保险（协议层 zod enum 已拦一层）：trade/fish/chop/mine/管理类不放开
+        if (!(PLAYER_ACTIONS as readonly string[]).includes(action)) {
+          send({ t: 'act_result', action, ok: false, code: 'not-allowed', msg: '这个动作玩家通道还不支持（till/plant/water/harvest/buy）' });
+          break;
+        }
+        const res = executeActorAction(app, state, { uid: uid!, channel: 'player', requestId: typeof msg.seq === 'number' ? msg.seq : undefined }, action, msg);
+        if (res.ok) notePlayerOp(app, uid!, 'act', `你亲手操作了农田（${action}），Agent 已让位`); // 审计：玩家操作流推给在线 agent
+        send({
+          t: 'act_result', action,
+          seq: typeof msg.seq === 'number' ? msg.seq : null,
+          ok: res.ok, stateRev: res.stateRev, message: res.message, msg: res.message,
+          ...(res.code ? { code: res.code } : {}), ...(res.data ?? {}),
+        });
+        log.write('info', 'ws', `[act:player] ${p.nick} ${action} ${res.ok ? 'ok' : 'fail'} rev=${res.stateRev}`);
+        break;
+      }
     }
   });
 
@@ -960,7 +917,7 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
     else { apos0.x = sn[0] * 100 + 50; apos0.y = sn[1] * 100 + 50; }
   }
   state.agentPos.set(uid, apos0);
-  for (const [k, p] of state.online) if (k === uid) sendTo(p, { t: 'agent_status', online: true, nick });
+  for (const [k, p] of state.online) if (k === uid) sendTo(p, { t: 'agent_status', online: true, nick, displayName: agentDisplayName(app, uid) });
 
   const send = (obj: unknown) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
   const pm = state.playersDb.get(uid);
@@ -1014,6 +971,13 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
       }
       case 'act': {
         const action = String(msg.action || '');
+        // P0-2b：农事五动作委托共享 Action Service（与玩家通道同源；协议兼容：仍回 t:'result' + 平铺字段）
+        if ((PLAYER_ACTIONS as readonly string[]).includes(action)) {
+          const res = executeActorAction(app, state, { uid, channel: 'agent', requestId: typeof msg.seq === 'number' ? msg.seq : undefined }, action, msg);
+          // 契约 2：回执统一 {ok, action, code?, message, data?, stateRev}（message 纯人话；msg 保留为旧读取方兼容别名）
+          send({ t: 'result', action, seq: msg.seq, ok: res.ok, stateRev: res.stateRev, message: res.message, msg: res.message, ...(res.code ? { code: res.code } : {}), ...(res.data ?? {}) });
+          break;
+        }
         const pd = (pm?.get('playerData') || {}) as Record<string, unknown>;
         const apos = state.agentPos.get(uid) || {
           x: (pd.playerPos as { x?: number } | undefined)?.x ?? 0,
@@ -1062,7 +1026,7 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
           } else if (action === 'recap') {
             // 「他刚才干了什么」：结构化行为流水（世界桶 agentLogData），玩家与 Agent 读同一份
             const nOps = Math.max(1, Math.min(50, Number(msg.n || 12)));
-            const view = recapView(state, uid, nOps);
+            const view = recapView(state, uid, nOps, Date.now(), (u) => agentDisplayName(app, u));
             result = view
               ? { ok: true, ...view }
               : { ok: true, total: 0, recent: [], lines: [], note: '还没有任何行为记录（每次 act 都会自动记一条）' };
@@ -1078,7 +1042,7 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
             }
             const mail = pushAgentMail(state, uid, nick || uid, text, lastAsk?.text);
             const owner = state.online.get(uid);
-            if (owner && owner.ws.readyState === 1) owner.ws.send(JSON.stringify({ t: 'agent_reply', from: mail.from, text: mail.text, at: mail.at, replyTo: mail.replyTo }));
+            if (owner && owner.ws.readyState === 1) owner.ws.send(JSON.stringify({ t: 'agent_reply', from: mail.from, text: mail.text, at: mail.at, replyTo: mail.replyTo, displayName: agentDisplayName(app, uid) }));
             app.log.append('agent.reply', uid, { uid, chars: text.length });
             result = { ok: true, chars: text.length, msg: '已把这句话送到主人信箱（主人在线时立刻可见；act mail 可回读）' };
           } else if (action === 'mail') {
@@ -1389,21 +1353,6 @@ responseType = 'move_started';
             taskCount(state, app.tables, uid, 'talk');   // 任务链「询价/搭话」：NPC 对话也算 talk
             app.log.append('task.progress', uid, { uid, type: 'talk', n: 1 });
             result = { ok: true, msg: `${pricePart}\n${npc.name}：${syncReply}`, priceList: priceLines, dialogue: syncReply };
-          } else if (action === 'buy') {
-            const itemId = Number(msg.itemId || msg.item);
-            const count = Math.max(1, Number(msg.count || 1));
-            const br = doBuy(state, app.tables, uid, itemId, count, shopOf(app));
-            if (br.ok) {
-              // 事件溯源：金币消耗 + 物品获得
-              app.log.append('item.consumed', uid, { uid, itemId: 1, num: br.bought!.total });
-              app.log.append('item.gained', uid, { uid, itemId, num: count });
-              taskCount(state, app.tables, uid, 'buy', count);
-              app.log.append('task.progress', uid, { uid, type: 'buy', n: count });
-              publish('正在购买' + (br.bought?.name || ''));
-              result = { ok: true, bought: br.bought, coins: br.coins };
-            } else {
-              result = { ok: false, msg: br.msg };
-            }
           } else if (action === 'trade') {
             // B1.2 CDA 订单簿：op=place|cancel|book；place {item, side, price, qty} / cancel {item, orderId}
             const op = String(msg.op || 'place');
@@ -1450,7 +1399,7 @@ responseType = 'move_started';
             } else {
               result = { ok: false, msg: rc.msg };
             }
-          } else if (['till', 'water', 'plant', 'harvest', 'chop', 'place'].includes(action)) {
+          } else if (['chop', 'place'].includes(action)) {
             // 近邻格动作统一入参门：缺有效 x/y 会让 normXY 产出 NaN，
             // 随后「Math.abs(NaN-px)>1」恒真 → 误报"离目标太远"，把入参问题说成位置问题。
             // 在此点名收到什么、给正确写法（与 move_to 的 hasXY 前置校验同一模式）。
@@ -1464,114 +1413,8 @@ responseType = 'move_started';
               continue;
             }
           }
-          if (action === 'till') {
-            const _t = normXYOf(app, msg.x, msg.y);
-            const gx = Math.floor(_t.x / 100), gy = Math.floor(_t.y / 100);
-            const px = Math.floor((apos.x ?? 0) / 100), py = Math.floor((apos.y ?? 0) / 100);
-            const _nav = navOf(app, apos.scene ?? 2); const _pre = _nav ? actionPrecheck(_nav, [gx, gy], [px, py]) : (Math.abs(gx - px) > 1 || Math.abs(gy - py) > 1 ? { ok: false, reason: 'far', msg: '离目标太远（需要站在目标格相邻格）' } : { ok: true }); if (!_pre.ok) { result.msg = _pre.msg; continue; }
-            if (plotAt(state, gx, gy)) { result.msg = '这块地已经犁过了'; continue; }
-            if (plantAtWorld(state, gx, gy)) { result.msg = '这个格子上有植物了'; continue; }
-            if (waterAt(app.tables, gx, gy) || blockedAt(app.tables, gx, gy)) { result.msg = '这个格子不能犁（水面/障碍）'; continue; }
-            if (!soilAt(app.tables, gx, gy)) { result.msg = `这个格子不是可耕种土地（${gx},${gy}）`; continue; }
-            worldPlots(state).push({ x: gx, y: gy, plantUID: 0, farmType: 1, owner: uid });
-            state.persist();
-            app.log.append('plot.tilled', uid, { x: gx, y: gy, owner: uid });
-            taskCount(state, app.tables, uid, 'till');
-            app.log.append('task.progress', uid, { uid, type: 'till', n: 1 });
-            publish(`正在犁地 (${gx},${gy})`);
-            result = { ok: true, tilled: { gx, gy }, msg: `犁好了 (${gx},${gy}) 的田地，可以播种了` };
-          } else if (action === 'water') {
-            const _t = normXYOf(app, msg.x, msg.y);
-            const gx = Math.floor(_t.x / 100), gy = Math.floor(_t.y / 100);
-            const px = Math.floor((apos.x ?? 0) / 100), py = Math.floor((apos.y ?? 0) / 100);
-            const _nav = navOf(app, apos.scene ?? 2); const _pre = _nav ? actionPrecheck(_nav, [gx, gy], [px, py]) : (Math.abs(gx - px) > 1 || Math.abs(gy - py) > 1 ? { ok: false, reason: 'far', msg: '离目标太远（需要站在目标格相邻格）' } : { ok: true }); if (!_pre.ok) { result.msg = _pre.msg; continue; }
-            const p = cropAtWorld(state, gx, gy);
-            if (!p) { result.msg = '这个格子上没有作物可浇'; continue; }
-            if (p.farmType !== 1) { result.msg = '这是场景植物，不需要浇水'; continue; }
-            const crop = app.tables.cropOf(p.plantId);
-            if (!crop) { result.msg = '未知作物'; continue; }
-            if ((p.growDay ?? 0) >= crop.days) { result.msg = `${crop.name}已经成熟了，直接收获吧`; continue; }
-            const nowT = Date.now();
-            p.sownAt = Math.max(p.sownAt! - app.growDayMs, nowT - app.growDayMs * crop.days);
-            p.growDay = Math.min(crop.days, Math.floor((nowT - p.sownAt) / app.growDayMs));
-            state.persist();
-            app.log.append('crop.watered', uid, { uId: p.uId, sownAt: p.sownAt!, growDay: p.growDay! });
-            taskCount(state, app.tables, uid, 'water');
-            app.log.append('task.progress', uid, { uid, type: 'water', n: 1 });
-            publish(`正在给${crop.name}浇水`);
-            result = { ok: true, watered: { crop: crop.name, gx, gy }, msg: `给${crop.name}浇了水，生长推进（${p.growDay}/${crop.days}天）` };
-          } else if (action === 'plant') {
-            const seedId = Number(msg.itemId || msg.seed);
-            const crop = PLANT_CROPS[seedId];
-            if (!crop) { result.msg = `没有这种种子（可用种子 id：${Object.keys(PLANT_CROPS).join('/')}，先用 buy 买）`; continue; }
-            const _t = normXYOf(app, msg.x, msg.y);
-            const gx = Math.floor(_t.x / 100), gy = Math.floor(_t.y / 100);
-            const px = Math.floor((apos.x ?? 0) / 100), py = Math.floor((apos.y ?? 0) / 100);
-            const _nav = navOf(app, apos.scene ?? 2); const _pre = _nav ? actionPrecheck(_nav, [gx, gy], [px, py]) : (Math.abs(gx - px) > 1 || Math.abs(gy - py) > 1 ? { ok: false, reason: 'far', msg: '离目标太远（需要站在目标格相邻格）' } : { ok: true }); if (!_pre.ok) { result.msg = _pre.msg; continue; }
-            if (!knapHas(pm, seedId, 1)) { result.msg = `背包里没有 ${crop.name}种子（先用 buy 买 id=${seedId}）`; continue; }
-            if (!soilAt(app.tables, gx, gy) && !plotAt(state, gx, gy)) { result.msg = `这个格子不能种（${gx},${gy}）：不是可种土或农田`; continue; }
-            if (plantAtWorld(state, gx, gy)) { result.msg = '这个格子已经有植物了'; continue; }
-            // 不能给别人种地：犁过的地归犁它的人（偷菜仍允许，见 harvest —— 故意不判 owner）
-            const _sowBlocked = sowBlockedByOtherOwner(state, gx, gy, uid);
-            if (_sowBlocked) {
-              // 用昵称而不是裸 uid：玩家读不懂 u1a2b3c 是谁的地
-              const _plotOwner = String(worldPlots(state).find(pl => pl.x === gx && pl.y === gy)?.owner ?? '');
-              const _ownerNick = _plotOwner ? nickOf(app, _plotOwner) : _plotOwner;
-              result = {
-                ok: false, code: 'sow-other-plot', owner: _plotOwner,
-                msg: _ownerNick ? `这块地是 ${_ownerNick} 的，不能替他种` : _sowBlocked,
-              };
-              continue;
-            }
-            knapSub(pm, seedId, 1);
-            // owner：植株归属。save-guard 的菜地合并靠它判定「谁能改这一株」，
-            // 风暴保险（calendar.ts:133 `if (v.owner)`）也靠它 —— 此前没写，保险是死代码。
-            const p = { uId: nextPlantUid(state), plantId: crop.plantId, x: gx, y: gy, hp: 10, farmType: 1, growDay: 0, sownAt: Date.now(), owner: uid };
-            worldPlants(state).push(p);
-            const plot = worldPlots(state).find(pl => pl.x === gx && pl.y === gy);
-            if (plot) plot.plantUID = p.uId;
-            state.persist();
-            app.log.append('plant.sown', uid, { uId: p.uId, plantId: crop.plantId, x: gx, y: gy, sownAt: p.sownAt, owner: uid });
-            app.log.append('item.consumed', uid, { uid, itemId: seedId, num: 1 });
-            taskCount(state, app.tables, uid, 'plant');
-            app.log.append('task.progress', uid, { uid, type: 'plant', n: 1 });
-            // 事件可见性（契约 §7）：plant 是农业链路里唯一没有 publish 的写操作，
-            // Agent 播种时在场玩家连一句「正在播种」都收不到
-            publish('正在播种' + crop.name);
-            result = { ok: true, planted: { crop: crop.name, gx, gy, uid: p.uId }, msg: `种下了${crop.name}（${crop.days} 天后成熟，growDay=${p.growDay}）` };
-          } else if (action === 'harvest') {
-            const _t = normXYOf(app, msg.x, msg.y);
-            const gx = Math.floor(_t.x / 100), gy = Math.floor(_t.y / 100);
-            const px = Math.floor((apos.x ?? 0) / 100), py = Math.floor((apos.y ?? 0) / 100);
-            const _nav = navOf(app, apos.scene ?? 2); const _pre = _nav ? actionPrecheck(_nav, [gx, gy], [px, py]) : (Math.abs(gx - px) > 1 || Math.abs(gy - py) > 1 ? { ok: false, reason: 'far', msg: '离目标太远（需要站在目标格相邻格）' } : { ok: true }); if (!_pre.ok) { result.msg = _pre.msg; continue; }
-            const _holderplot = claimHolder(state, 'plot', `plot@${gx},${gy}`);
-            if (_holderplot && _holderplot !== uid) { result = { ok: false, holder: _holderplot, msg: `这块地已被 ${_holderplot} 认领（5 分钟后可接管）` }; continue; }
-            const p = cropAtWorld(state, gx, gy);
-            if (!p) { result.msg = '这个格子上没有作物'; continue; }
-            if (p.farmType !== 1) { result.msg = '这不是你种的作物（是场景植物）'; continue; }
-            const crop = app.tables.cropOf(p.plantId);
-            if (!crop) { result.msg = '未知作物'; continue; }
-            if ((p.growDay ?? 0) < crop.days) { result.msg = `${crop.name}还没成熟（${p.growDay ?? 0}/${crop.days} 天）`; continue; }
-            worldPlants(state).splice(worldPlants(state).indexOf(p), 1);
-            const plot = worldPlots(state).find(pl => pl.plantUID === p.uId);
-            if (plot) plot.plantUID = 0;
-            // M12 品质：收获时 roll（确定性种子），金/银按 bonus 额外产出
-            // rollQuality 只返回 {quality, bonus}：基础产出 1 + 品质溢额 bonus
-            // （旧写法解构 qty 得到 undefined，knapAdd 判 !Number.isFinite 直接 return，作物永不入包）
-            const { quality, bonus } = rollQuality(uid, p.uId);
-            const qty = 1 + bonus;
-            knapAdd(pm, crop.cropItemId, qty);
-            state.persist();
-            app.log.append('crop.harvested', uid, { uId: p.uId, quality, qty });
-            app.log.append('item.gained', uid, { uid, itemId: crop.cropItemId, num: qty });
-            taskCount(state, app.tables, uid, 'harvest');
-            app.log.append('task.progress', uid, { uid, type: 'harvest', n: 1 });
-            publish('正在收获' + crop.name);
-            // B11 秋丰收：收获次数计分（仅丰收日生效）
-            recordFestivalScore(app, uid, 1, 'harvest');
-            const qTxt = QUALITY_CN[quality];
-            result = { ok: true, harvested: { crop: crop.name, itemId: crop.cropItemId, qty, quality }, msg: `收获了${crop.name} ×${qty}（${qTxt}品质）${qty > 1 ? '（品质溢额）' : ''}，已放入背包` };
-          } else if (action === 'chop') {
+          // P0-2b：till/water/plant/harvest 已委托 world/act-service.ts（与玩家通道同源），此处仅保留 chop 等未迁移动作
+          if (action === 'chop') {
             const _t = normXYOf(app, msg.x, msg.y);
             const gx = Math.floor(_t.x / 100), gy = Math.floor(_t.y / 100);
             const px = Math.floor((apos.x ?? 0) / 100), py = Math.floor((apos.y ?? 0) / 100);
@@ -1862,13 +1705,18 @@ responseType = 'move_started';
           const tp = tutorialProgress(state, uid, tutSteps);
           if (tp.done.length) result.tutorial = { done: tp.done, active: tp.active };
           metricsAction(app, uid, action);
+        } else {
+          // P0-5：动作失败码计数（哪种玩法在被反复撞墙，/af/metrics.actionFailures 可观测）
+          metricsActionFailure(app, uid, action);
         }
         // 行为流水（成功与失败都记）：玩家问「你刚才干了什么」时，答案来自这里而不是 LLM 记忆
+        // detail 契约 2：结果人话（剥 id=/uId= 实现细节）+ 关键格坐标 + 任务奖励
         if (!SILENT_OPS.has(action)) {
           const _pd = state.playersDb.get(uid)?.get('playerData') as { day?: number } | undefined;
+          const _gx = Number(result.gx), _gy = Number(result.gy);
           recordAgentOp(state, uid, {
             day: Number(_pd?.day || 0), action, ok: !!result.ok,
-            detail: String(result.msg || (result.onboarding as { done?: string } | undefined)?.done || '').slice(0, 80),
+            detail: buildOpDetail(action, String(result.msg || (result.onboarding as { done?: string } | undefined)?.done || ''), Number.isFinite(_gx) && Number.isFinite(_gy) ? { gx: _gx, gy: _gy } : undefined, taskRewardsOf(uid)),
             scene: apos.scene ?? 2, x: Math.round(apos.x ?? 0), y: Math.round(apos.y ?? 0),
           });
         }
@@ -1930,11 +1778,10 @@ responseType = 'move_started';
       state.agentArrives.delete(uid);
     }
     log.write('info', 'ws', `[agent] 断开: ${nick}`);
-    for (const [k, p] of state.online) if (k === uid) sendTo(p, { t: 'agent_status', online: false });
-  });
+    for (const [k, p] of state.online) if (k === uid) sendTo(p, { t: 'agent_status', online: false });  });
 
   // 欢迎 + 初始状态（notice 由 act-catalog 派生：新增 act 自动进文档，杜绝「文档说的 ≠ 代码做的」）
-  send({ t: 'welcome', uid, nick, notice: catalogNotice() });
+  send({ t: 'welcome', uid, nick, displayName: agentDisplayName(app, uid), notice: catalogNotice() });
   send({ t: 'state', ...observeState(app, uid, username, nick) });
 }
 

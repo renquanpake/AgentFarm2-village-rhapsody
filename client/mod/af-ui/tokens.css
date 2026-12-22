@@ -11,6 +11,9 @@
   --af-c-panel: #3a4450;        /* 面板主色（蓝灰木） */
   --af-c-panel-deep: #262c34;  /* 面板深阶（合并 #20242a/#20262e/#26303a/#2a3038/#2c3138/#2c333c/#262c34） */
   --af-c-edge: #48535f;        /* 描边/分隔（合并 #48535f） */
+  --af-c-wood: #6b4a24;        /* 木牌/手账深木色（P1-3 手账质感） */
+  --af-c-wood-edge: rgba(122,106,74,.4); /* 木纹表框描边 */
+  --af-c-paper: #f6efdc;       /* 羊皮纸面（P1-3 手账质感） */
   --af-c-text: #cfd8dc;       /* 主文字（合并 #c8d0da/#cfd8dc/#dde3ea） */
   /* 次级文字：本 token 是时间戳/提示/描述/关闭键的主用色，绝大多数落在 11px 小字。
      【二轮修复 2026-12-16】三档演进，均按 WCAG 相对亮度公式实测：
@@ -380,3 +383,174 @@
 
 /* 模态遮罩（AFUI.openModal 创建 .af-modal-mask；点击遮罩关闭由 AFUI 的全局 pointerdown 处理） */
 .af-modal-mask { pointer-events: auto; }
+
+/* ============================================================
+   P1-3 / P1-4 / P1-5 追加：导航收敛（右侧 5 个一级入口）
+   + 覆盖层统一「手账 / 木牌 / 羊皮纸」质感 + 陪伴反馈分级
+   + 四态 + 错误三类（色+图标+文字） + 统一表单字段
+   ============================================================ */
+
+/* ---- 一级入口：木牌质感；点击区 ≥40px；正文 ≥14px（仅时间戳等辅文允许 12px） ---- */
+.af-rail-primary {
+  min-height: 40px;
+  padding: 8px 14px;
+  font-size: var(--af-font-size-sm);
+  font-weight: var(--af-font-weight);
+  background: var(--af-c-glass-wood);
+  color: var(--af-c-light);
+  border: 1px solid var(--af-c-wood-dark);
+  border-radius: var(--af-r-3);
+  box-shadow: var(--af-shadow-chip);
+  white-space: nowrap;
+  transition: filter var(--af-d-fast) var(--af-m-in), transform var(--af-d-fast) var(--af-m-in);
+}
+.af-rail-primary:hover { filter: brightness(1.12); }
+.af-rail-primary:active { transform: translateY(2px); box-shadow: none; }
+.af-rail-primary .af-ico { width: 16px; height: 16px; margin-right: 7px; vertical-align: -3px; }
+
+/* ---- 覆盖层统一皮肤：手账 / 木牌 / 羊皮纸（原版田园暖色为底） ----
+   用 !important 压过各面板创建时的内联玻璃蓝灰样式；文字切到纸面墨色，
+   金色标题在羊皮纸上对比不足，改用深木色 #6b4a24。 */
+.af-journal {
+  background: var(--af-c-paper) !important;
+  border: 2px solid var(--af-c-wood) !important;
+  border-radius: var(--af-r-4) !important;
+  color: var(--af-c-ink) !important;
+  box-shadow: 0 10px 34px var(--af-c-black-70);
+}
+.af-journal .hd b,
+.af-journal .af-trade-hd,
+.af-journal .tl-sum,
+.af-journal .sec,
+.af-journal .af-sec-group { color: #6b4a24 !important; }
+.af-journal .af-trade-dim,
+.af-journal .tl-desc,
+.af-journal .tl-chap,
+.af-journal .tl-ch-prog,
+.af-journal .tl-ch-lock,
+.af-journal .tl-st-d,
+.af-journal .card-hobby,
+.af-journal .card-score,
+.af-journal .note,
+.af-journal .tip,
+.af-journal .af-nb-text { color: var(--af-c-ink-soft) !important; }
+.af-journal textarea,
+.af-journal input,
+.af-journal select {
+  background: #f6efdc !important;
+  color: var(--af-c-ink) !important;
+  border-color: var(--af-c-wood) !important;
+}
+.af-journal textarea:focus,
+.af-journal input:focus { border-color: var(--af-c-wood-dark) !important; box-shadow: 0 0 0 2px var(--af-c-glow-gold-strong) !important; }
+.af-journal .af-trade-btn {
+  background: #efe6cd !important;
+  color: var(--af-c-ink) !important;
+  border-color: var(--af-c-wood) !important;
+}
+.af-journal .af-trade-btn:hover { filter: brightness(0.95); }
+.af-journal .af-trade-btn.pri,
+.af-journal .btn-primary { background: var(--af-c-wood-dark) !important; color: #ffe9c0 !important; border-color: var(--af-c-wood-dark) !important; }
+.af-journal .af-trade-btn.on { background: var(--af-c-moss) !important; color: var(--af-c-light) !important; border-color: var(--af-c-moss) !important; }
+.af-journal .af-off { opacity: .45; }
+.af-journal .af-trade-err { color: #a03c2a !important; }
+.af-journal .af-trade-ok { color: #3f6b2a !important; }
+.af-journal .tl-it,
+.af-journal .af-trade-card,
+.af-journal .af-acct-slot { background: rgba(122, 106, 74, 0.10) !important; border-left-color: var(--af-c-wood) !important; }
+.af-journal .tl-ch { border-left-color: var(--af-c-wood) !important; }
+.af-journal .tl-ch.locked { opacity: .55; }
+.af-journal .tl-ch-fin { color: #3f6b2a !important; }
+.af-journal .tl-st-p { color: var(--af-c-wood-dark) !important; }
+.af-journal .tl-st-r { color: #3f6b2a !important; }
+.af-journal .tl-it.done { border-left-color: var(--af-c-moss) !important; }
+.af-journal .tl-reward { color: #3f6b2a !important; }
+.af-journal .af-pop .hd { background: rgba(122, 106, 74, 0.16) !important; border-bottom-color: var(--af-c-wood) !important; }
+.af-journal .af-pop .hd .x:hover { color: #a03c2a !important; }
+.af-journal .af-bubble--sys { color: var(--af-c-ink-soft) !important; }
+.af-journal .af-m { color: var(--af-c-ink) !important; }
+.af-journal .af-m-q { color: var(--af-c-ink-soft) !important; }
+.af-journal .card-note { color: var(--af-c-ink) !important; background: rgba(122, 106, 74, 0.12) !important; }
+.af-journal .af-tut-step { color: var(--af-c-ink-soft) !important; border-color: var(--af-c-wood) !important; }
+.af-journal .af-tut-step.cur { background: var(--af-c-glass-moss) !important; color: var(--af-c-gold) !important; border-color: var(--af-c-moss) !important; }
+.af-journal .af-field-label { color: var(--af-c-ink-soft) !important; }
+.af-journal .af-sec-entry { color: var(--af-c-ink); }
+
+/* ---- 二级抽屉（村庄手账）条目：≥36px 点击区，正文 ≥14px ---- */
+.af-sec-entry {
+  display: flex; align-items: center; gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 6px 10px;
+  font-size: var(--af-font-size-sm);
+  color: var(--af-c-ink);
+  background: rgba(122, 106, 74, 0.08);
+  border: 1px solid rgba(122, 106, 74, 0.35);
+  border-radius: var(--af-r-2);
+  cursor: pointer;
+  transition: background var(--af-d-fast) var(--af-m-in);
+}
+.af-sec-entry:hover { background: rgba(122, 106, 74, 0.18); }
+.af-sec-entry.on { background: var(--af-c-glass-moss); color: var(--af-c-light); border-color: var(--af-c-moss); }
+.af-sec-entry .af-ico { width: 16px; height: 16px; flex: none; }
+.af-sec-entry .af-sec-count { margin-left: auto; color: var(--af-c-ink-soft); font-size: var(--af-font-size-xs); }
+.af-sec-group { color: #6b4a24; font-size: var(--af-font-size-xs); letter-spacing: 1px; margin: 10px 0 4px; }
+.af-task-rec-hd { color: #6b4a24; font-size: var(--af-font-size-xs); letter-spacing: 1px; margin: 6px 0 4px; border-bottom: 1px dashed var(--af-c-wood); }
+.af-task-delegate { margin-left: 8px; }
+
+/* ---- 错误三类：色 + 图标 + 文字（不只靠颜色） ---- */
+.af-err { display: flex; align-items: flex-start; gap: 6px; color: #a03c2a; }
+.af-err::before { content: '⚠'; flex: none; line-height: 1.4; font-weight: 700; }
+.af-err-ok { display: flex; align-items: flex-start; gap: 6px; color: #3f6b2a; }
+.af-err-ok::before { content: '✓'; flex: none; font-weight: 700; }
+
+/* ---- 四态：加载 / 空 / 失败 / 成功 ---- */
+.af-state { display: flex; align-items: center; gap: 8px; padding: 10px 2px; font-size: var(--af-font-size-xs); }
+.af-state-loading { color: var(--af-c-ink-soft); }
+.af-state-loading::before { content: ''; width: 12px; height: 12px; flex: none; border: 2px solid currentColor; border-top-color: transparent; border-radius: 50%; animation: af-spin 0.9s linear infinite; }
+.af-state-empty { color: var(--af-c-ink-soft); }
+.af-state-empty::before { content: '○'; flex: none; }
+.af-state-fail { color: #a03c2a; }
+.af-state-fail::before { content: '⚠'; flex: none; font-weight: 700; }
+.af-state-ok { color: #3f6b2a; }
+.af-state-ok::before { content: '✓'; flex: none; font-weight: 700; }
+@keyframes af-spin { to { transform: rotate(360deg); } }
+
+/* ---- HUD 当前目标（P1-3 信息减负：主 HUD 只放 金币/日期天气/当前目标/Agent 状态） ---- */
+#af-hud-objective { max-width: 264px; padding: 3px 10px; margin-top: 6px; border-radius: var(--af-r-3);
+  background: var(--af-c-glass-bg); border: 1px solid var(--af-c-edge); color: var(--af-c-text);
+  font-size: var(--af-font-size-xs); cursor: default; }
+#af-hud-objective .af-obj-label { color: var(--af-c-gold); margin-right: 4px; }
+#af-hud-objective .af-obj-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* ---- 陪伴反馈分级（P1-5）：小事件状态行（不弹 toast、不阻塞） ---- */
+#af-status-line { position: fixed; left: 10px; bottom: 96px; z-index: var(--af-z-panel, 100000);
+  max-width: 60vw; padding: 4px 10px; border-radius: var(--af-r-3);
+  background: var(--af-c-glass-bg); border: 1px solid var(--af-c-edge); color: var(--af-c-text-dim);
+  font-size: var(--af-font-size-xs); opacity: 0; transition: opacity var(--af-d-mid) var(--af-m-in);
+  pointer-events: none; }
+#af-status-line.show { opacity: 1; }
+
+/* ---- 陪伴反馈分级：大事件插画式总结卡（无遮罩不阻塞、可关闭、可不再自动弹） ---- */
+#af-notify-big { position: fixed; top: 16%; left: 50%; transform: translateX(-50%); z-index: var(--af-z-toast, 100300);
+  width: min(360px, calc(100vw - 24px)); border-radius: var(--af-r-5);
+  background: var(--af-c-paper); border: 2px solid var(--af-c-wood); color: var(--af-c-ink);
+  box-shadow: 0 14px 44px var(--af-c-black-70); overflow: hidden; }
+#af-notify-big .af-nb-art { height: 92px; display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(180deg, #f6efdb, #e8ddc2); border-bottom: 2px solid var(--af-c-wood); }
+#af-notify-big .af-nb-art svg { width: 120px; height: 64px; }
+#af-notify-big .af-nb-body { padding: 12px 14px 10px; }
+#af-notify-big .af-nb-title { font-weight: 700; font-size: var(--af-font-size-md); color: #6b4a24; }
+#af-notify-big .af-nb-text { font-size: var(--af-font-size-xs); color: var(--af-c-ink-soft); margin-top: 4px; line-height: 1.6; }
+#af-notify-big .af-nb-row { display: flex; gap: 8px; margin-top: 10px; align-items: center; }
+#af-notify-big .af-nb-dont { display: flex; align-items: center; gap: 4px; font-size: var(--af-font-size-xs); color: var(--af-c-ink-soft); margin-left: auto; cursor: pointer; }
+#af-notify-big .af-nb-dont input { margin: 0; }
+
+/* ---- 统一表单字段（P1-3：AFUI.field 组件） ---- */
+.af-field { margin-bottom: var(--af-s-2); }
+.af-field-label { display: block; font-size: var(--af-font-size-xs); margin-bottom: 4px; color: var(--af-c-text-dim); }
+.af-field-err { display: none; margin-top: 4px; }
+.af-field-err.show { display: flex; }
+
+/* 二级入口隐藏（同一功能只留一个入口：一级入口在右侧栈，其余收进村庄手账） */
+.af-sec-hidden { display: none !important; }

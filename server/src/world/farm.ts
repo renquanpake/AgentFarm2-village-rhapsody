@@ -44,6 +44,30 @@ export function worldPlants(state: WorldState): PlantRec[] {
   return scenePlantBucket(state, WORLD_SCENE_TYPE).plants!;
 }
 
+/**
+ * 所有权威来源的农场作物（observe 投影唯一入口）。
+ *
+ * 为什么不能只用 worldPlants（VILLAGE_MAP 桶）：
+ *   - Agent act plant 写 VILLAGE_MAP 桶；
+ *   - 玩家/原版播种走 save 合并（plantData_<uid> -> 世界 plantData 桶），迁移前的老作物
+ *     还留在 HOME_MAP(1) 桶里，mergePlantDataSave 又按场景合并 —— 世界 plantData 桶里
+ *     可能同时存在多个 sceneType 的 farmType=1 作物，只读 VILLAGE_MAP 就会整批漏掉。
+ * 按 uId 去重（先 VILLAGE_MAP 后其它：同 uId 两桶并存时村庄桶优先），farmType=1 才算作物。
+ */
+export function allWorldCrops(state: WorldState): PlantRec[] {
+  const pd = state.world.get('plantData') as { datas?: PlantBucket[] } | undefined;
+  const byUid = new Map<number, PlantRec>();
+  const push = (p: PlantRec | undefined) => {
+    if (!p || p.farmType !== 1) return;
+    const id = Number(p.uId);
+    if (!Number.isFinite(id) || byUid.has(id)) return;
+    byUid.set(id, p);
+  };
+  for (const d of (pd?.datas || [])) if (d?.sceneType === WORLD_SCENE_TYPE) for (const p of (d.plants || [])) push(p);
+  for (const d of (pd?.datas || [])) if (d?.sceneType !== WORLD_SCENE_TYPE) for (const p of (d.plants || [])) push(p);
+  return [...byUid.values()];
+}
+
 export function worldPlots(state: WorldState): PlotRec[] {
   let fd = state.world.get('farmData') as { plotDatas?: Array<{ sceneType: number; plots?: PlotRec[] }> } | undefined;
   if (!fd) { fd = { plotDatas: [] }; state.world.set('farmData', fd); }

@@ -2,7 +2,7 @@
 // chat/embedding 调用（OpenAI 兼容）+ 玩家 Key 路由 + 结果缓存 + 无 Key 优雅降级。
 // 服务端零池化密钥：Key 仅存内存（RoutedCall），禁落日志/事件；计量走 llm_usage。
 import type { App } from '../app.ts';
-import { routeForAgent, ResultCache, meteredRoute, hashStr } from './router.ts';
+import { routeForAgent, ResultCache, meteredRoute, hashStr, estimateTokens } from './router.ts';
 import { pseudoEmbed } from './memory.ts';
 import { keyvaultAvailable, readLlmKey } from '../persistence/keyvault.ts';
 
@@ -58,9 +58,15 @@ export function createLlmOps(app: App, agentUid: string, accountUid?: string): L
         if (!res.ok) return null;
         const j = (await res.json()) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number } };
         const text = j.choices?.[0]?.message?.content ?? null;
-        m.record(j.usage?.prompt_tokens, j.usage?.completion_tokens);
-        if (text) moduleCache.set(m.cacheKey, text);
-        return text;
+        // P1-2：content 空串归一为 null —— ws.ts `?? fallback` 只在 null 时回 tagline，
+        // '' 会原样透传成空白对话气泡（reasoning 模型常把答案放 reasoning_content）
+        const norm = text === null || String(text).trim() === '' ? null : String(text);
+        // provider 不回 usage 时按 completion 文本长度估算兜底计量 —— 否则预算永不累计，闸永不触发
+        const usageIn = j.usage?.prompt_tokens;
+        const usageOut = j.usage?.completion_tokens ?? (norm ? Math.ceil(norm.length / 2) : 0);
+        m.record(usageIn, usageOut);
+        if (norm) moduleCache.set(m.cacheKey, norm);
+        return norm;
       } catch { return null; } // 网络/超时 -> 降级（规则兜底）
     },
     embed: async (agent, text) => {
@@ -78,7 +84,8 @@ export function createLlmOps(app: App, agentUid: string, accountUid?: string): L
         });
         if (!res.ok) return pseudoEmbed(text); // embeddings 不支持 -> 伪向量兜底
         const j = (await res.json()) as { data?: Array<{ embedding?: number[] }>; usage?: { prompt_tokens?: number } };
-        m.record(j.usage?.prompt_tokens, 0);
+        // 同 chat：provider 不回 usage 时估算兜底，防止 embed 调用永不计量
+        m.record(j.usage?.prompt_tokens ?? estimateTokens(text), 0);
         const v = j.data?.[0]?.embedding;
         if (Array.isArray(v) && v.length) { moduleCache.set(m.cacheKey, v); return v; }
         return pseudoEmbed(text);

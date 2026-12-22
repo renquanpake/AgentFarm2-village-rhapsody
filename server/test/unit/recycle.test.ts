@@ -1,6 +1,7 @@
 // test/unit/recycle.test.ts —— 批4 P2：基础资源消耗闭环（打铁炉回炉）
 // 买家吃完挂单后木材不能变成死账；回炉是保底出口，定价必须压在订单簿实收之下。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Tables } from '../../src/world/tables.js';
 import { WorldState, type StateOpts } from '../../src/persistence/state.js';
@@ -8,7 +9,7 @@ import { knapAdd } from '../../src/world/farm.js';
 import { doRecycle, RECYCLE_RATE, RECYCLABLE, NPC_BUY_RATE, npcBuyPrice } from '../../src/market/shop.js';
 import { ACT_CATALOG, DIRECT_MESSAGES, catalogTextTerse } from '../../src/world/act-catalog.js';
 
-const ROOT = new URL('../../..', import.meta.url).pathname;
+const ROOT = fileURLToPath(new URL('../../..', import.meta.url));
 
 function mkState(uid: string, wood = 3): WorldState {
   const opts: StateOpts = {

@@ -2,6 +2,7 @@
 // 事故背景：战略门是「100 陌生人中 30 个玩满 2h、10 个留存」，但没有任何
 // 注册/会话/时长/漏斗记录 —— 该门在结构上无法判定。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -12,7 +13,7 @@ import { metricsSessionStart, metricsSessionEnd, metricsAction, metricsReport, M
 import { onboardingCount, onboardingSteps } from '../../src/world/onboarding.ts';
 import { App } from '../../src/app.ts';
 
-const DATA = path.resolve(new URL('../../../data', import.meta.url).pathname);
+const DATA = path.resolve(fileURLToPath(new URL('../../../data', import.meta.url)));
 
 function appFixture() {
   const dir = mkdtempSync(join(tmpdir(), 'af-metrics-'));

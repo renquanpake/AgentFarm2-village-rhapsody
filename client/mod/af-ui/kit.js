@@ -531,6 +531,7 @@ if (!root) {
     }
     if (actions && actions.length) {
       const row = document.createElement('div');
+      row.className = 'af-dialog-row';
       row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:var(--af-s-3);';
       for (const a of actions) {
         const btn = document.createElement('button');
@@ -774,7 +775,8 @@ hudRoot.appendChild(tl); hudRoot.appendChild(tr); hudRoot.appendChild(br);
   // 关掉：localStorage['af.rail.auto']='0' 或 AFUI.rail.enabled = false
   // ============================================================
   const RAIL_IDS = [
-    'af-agent-btn', 'af-interrupt-btn', 'af-resume-btn', 'af-diary-btn', 'af-card-btn',
+    'af-agent-btn', 'af-task-btn', 'af-farm-btn', 'af-chat-btn', 'af-more-btn',
+    'af-interrupt-btn', 'af-resume-btn', 'af-diary-btn', 'af-card-btn',
     'af-market-btn', 'af-roster-btn', 'af-craft-btn', 'af-notice-btn', 'af-npc-btn',
     'af-delegate-btn', 'af-claim-btn', 'af-report-btn', 'af-help-btn', 'af-settings-btn',
     'af-poi-btn', 'af-bigmap-btn', 'af-relay-btn', 'af-wxdm-btn',
@@ -816,7 +818,8 @@ hudRoot.appendChild(tl); hudRoot.appendChild(tr); hudRoot.appendChild(br);
 
   function railExpand() {
     if (!railState.compacted) return;
-    for (const [el, css] of railState.saved) {
+    for (const el of railState.saved.keys()) {
+      const css = railState.saved.get(el);
       el.style.cssText = css;               // 原样还原内联定位
       if (el.parentNode !== document.body) document.body.appendChild(el);
     }
@@ -843,6 +846,156 @@ hudRoot.appendChild(tl); hudRoot.appendChild(tr); hudRoot.appendChild(br);
     compact: railCompact,
     expand: railExpand,
     sync: railSync,
+  };
+
+  // ============================================================
+  // P1-3：统一线性图标体系（16px / stroke / currentColor；替代各面板的 emoji，
+  // 缺字体环境下 emoji 会变豆腐块，且各面板 emoji 风格不一）。一套图标走 AFUI.icon(name)。
+  // ============================================================
+  const AF_ICONS = {
+    agent: '<circle cx="8" cy="5" r="2.4"/><path d="M3.2 13.2c.7-1.6 2.4-2.6 4.8-2.6s4.1 1 4.8 2.6"/>',
+    task: '<path d="M3.5 2.5h6.5a1.5 1.5 0 0 1 1.5 1.5v9a1.5 1.5 0 0 1-1.5 1.5h-6.5a1.5 1.5 0 0 1-1.5-1.5v-10a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M9.5 2.5V13"/><path d="M5.5 6h3M5.5 8.5h3"/>',
+    farm: '<path d="M8 13.5v-4.5"/><path d="M8 9c0-2.6-2-4.2-4.4-4.4 0 2.4 1.8 4.4 4.4 4.4z"/><path d="M8 7.2c0-2.4 2-3.9 4.2-3.9 0 2.2-1.8 3.9-4.2 3.9z"/>',
+    chat: '<path d="M2.5 3.2h11v6.6H6.4L3 13.2v-2.2H2.5z"/>',
+    more: '<rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/>',
+    market: '<path d="M2 12.2l3.8-3.8 2.7 2.7 5.5-6.2"/><path d="M10.6 3.2h2.6v2.6"/>',
+    craft: '<path d="M4.2 9.2h7.6"/><path d="M5.2 9.2a2.8 2.8 0 1 0 5.6 0"/><path d="M13 9.2h1.4"/><path d="M6.4 6.2l1-1.9h1.2l1 1.9"/>',
+    book: '<path d="M3 2.8h5.2a1.8 1.8 0 0 1 1.8 1.8v8.6a1.8 1.8 0 0 0-1.8-1.8H3z"/><path d="M13 2.8H7.8a1.8 1.8 0 0 0-1.8 1.8v8.6a1.8 1.8 0 0 0 1.8-1.8H13z"/>',
+    map: '<path d="M1.8 4.6l4.6-2 4.6 2 4.4-1.6v9.6l-4.4 1.6-4.6-2-4.6 2z"/><path d="M6.4 2.6v10M11 4.2v10"/>',
+    relay: '<path d="M4 13.5V2.5"/><path d="M4 3.2h7.6L10.6 6.2 13 9.2H4"/>',
+    dm: '<path d="M2.5 3h6.8v5.8H2.5z"/><path d="M10.8 6.4h3.2v5.2L10.8 12v-4.6z"/>',
+    calendar: '<rect x="2.5" y="3.5" width="11" height="9.5" rx="1"/><path d="M2.5 6.5h11M5.5 2v2.4M10.5 2v2.4"/>',
+    notice: '<path d="M13.2 4.2L4 7v3.6L13.2 10.8c-1.4 1.4-2.9 2-4.4 2.5 1.5-.5 3-1.1 4.4-2.7z"/><path d="M3.2 7v3.6"/>',
+    users: '<circle cx="5.6" cy="5" r="1.9"/><path d="M2.6 12.4c.6-1.4 2-2.4 3.8-2.4s3.2 1 3.8 2.4"/><circle cx="11.4" cy="6.4" r="1.5"/><path d="M12.9 10.9c-.2 1-1.1 1.7-2.3 1.7s-2.1-.7-2.3-1.7"/>',
+    card: '<rect x="2.5" y="3" width="11" height="10" rx="1.2"/><circle cx="6.3" cy="6.4" r="1.3"/><path d="M9.8 6h3M5.2 10.5h5.6"/>',
+    diary: '<path d="M3.5 2.5h5.6a1.6 1.6 0 0 1 1.6 1.6v8.8a1.6 1.6 0 0 1-1.6 1.6h-5.6a1.6 1.6 0 0 1-1.6-1.6v-10A1.6 1.6 0 0 1 3.5 2.5z"/><path d="M9.1 4.6H12v2.6H9.1"/><path d="M11.4 4.2L14 1.8v3.4"/>',
+    delegate: '<rect x="2.5" y="3.2" width="11" height="8" rx="1"/><path d="M2.5 6.2h4.2l1.2 1.6h4.6"/>',
+    claim: '<path d="M4 13.5V2.5"/><path d="M4 3.2h8l-1.6 3 2.4 3H4"/>',
+    report: '<circle cx="8" cy="8" r="4.6"/><path d="M8 5.4v2.6l1.7 1.2"/>',
+    economy: '<circle cx="8" cy="8" r="4.6"/><path d="M6.9 10.5l1.3-2.4 1.5 1.1-1 2.6h-1.8z"/>',
+    help: '<circle cx="8" cy="8" r="4.6"/><path d="M6.6 6.6a1.4 1.4 0 1 0 2.8 0 1.4 1.4 0 0 0-2.8 0z"/><path d="M8 10.4v.01"/>',
+    settings: '<circle cx="8" cy="8" r="2.2"/><path d="M8 3.4v1.6M8 11v1.6M3.4 8h1.6M11 8h1.6M4.9 4.9l1.1 1.1M10 9l1.1 1.1M11.1 4.9L10 6M6.9 10l-1.1 1.1"/>',
+    layers: '<path d="M8 2.5l5 3.4-5 3.4-5-3.4z"/><path d="M3 9.3l5 3.4 5-3.4"/>',
+  };
+  /** 线性图标：AFUI.icon('farm') -> <svg class="af-ico">…（16px 描边，随 currentColor 着色） */
+  AFUI.icon = function (name, cls) {
+    const d = AF_ICONS[name];
+    if (!d) return '';
+    return '<svg class="af-ico ' + (cls || '') + '" viewBox="0 0 16 16" fill="none" stroke="currentColor" ' +
+      'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + d + '</svg>';
+  };
+  AFUI.icons = AF_ICONS;
+
+  // ---------- 统一表单字段（P1-3：标签 + 控件 + 错误位；错误带图标+文字，不只靠颜色） ----------
+  AFUI.field = function (label, control, extraStyle) {
+    const wrap = document.createElement('div');
+    wrap.className = 'af-field';
+    if (extraStyle) wrap.style.cssText = extraStyle;
+    if (label) {
+      const l = document.createElement('label');
+      l.className = 'af-field-label';
+      l.textContent = label;
+      wrap.appendChild(l);
+    }
+    if (control) wrap.appendChild(control);
+    const err = document.createElement('div');
+    err.className = 'af-field-err';
+    wrap.appendChild(err);
+    wrap.setError = (msg) => {
+      err.textContent = msg || '';
+      err.classList.toggle('show', !!msg);
+    };
+    return wrap;
+  };
+
+  // P1-3：统一模态别名（AFUI.modal ≡ AFUI.openModal，全仓统一走这一个名字）
+  AFUI.modal = function (target, opts) { return AFUI.openModal(target, opts); };
+
+  // ---------- 统一确认框（P1-3：AFUI.confirm 走 AFUI.dialog 模态） ----------
+  AFUI.confirm = function (opts) {
+    const o = opts || {};
+    const d = AFUI.dialog(o.title || '请确认', o.body || '', [
+      { label: o.cancelText || '取消' },
+      { label: o.okText || '确定', primary: !o.danger, fn: () => { if (typeof o.onOk === 'function') o.onOk(); } },
+    ]);
+    if (o.danger && d && d.el) {
+      const row = d.el.querySelector('.af-dialog-row');
+      const btns = row ? row.querySelectorAll('.af-btn') : [];
+      const ok = btns[btns.length - 1];
+      if (ok) ok.style.background = 'var(--af-c-danger)';
+    }
+    return d;
+  };
+
+  // ---------- 陪伴反馈分级（P1-5）：
+  //   small → 左下状态行（Hover/状态行，轻提示，不弹层）
+  //   mid   → toast（可连播、同屏 ≤3、不阻塞输入）
+  //   big   → 插画式总结卡（无遮罩不阻塞、可关闭、可「不再自动弹出」）
+  // 全部不阻塞输入；HUD 绿/灰状态与打断「已让位」不受影响（另行走 renderAgentStatus）。 ----------
+  const NB_KEY = 'af.notify.bigOff';
+  let statusEl = null, statusTimer = null, bigEl = null, bigTimer = null;
+  function nbIllustration() {
+    return '<svg viewBox="0 0 120 64" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true">' +
+      '<circle cx="22" cy="16" r="7"/><path d="M22 4v3M22 25v3M10 16h2.4M31.6 16H34M13.7 7.3l1.9 1.9M30.4 22.7l1.9-1.9M13.7 24.7l1.9-1.9M30.4 9.3l1.9 1.9"/>' +
+      '<path d="M0 46Q18 36 36 46t36 0 36 0"/>' +
+      '<path d="M60 46v-11M60 35c0-4-3-6.4-6.4-6.4 0 3.2 2.4 6.4 6.4 6.4zM60 31c0-3.4 2.6-5.6 5.8-5.6 0 2.8-2.2 5.6-5.8 5.6z"/>' +
+      '<circle cx="97" cy="42" r="5"/><path d="M97 39.6v4.8M95.2 41.4c.5-.9 2-.9 2.6-.2"/>' +
+      '</svg>';
+  }
+  function statusLine(text) {
+    try {
+      const r = ensureRoot();
+      if (!statusEl || !r.contains(statusEl)) {
+        statusEl = document.createElement('div');
+        statusEl.id = 'af-status-line';
+        r.appendChild(statusEl);
+      }
+      statusEl.textContent = String(text);
+      statusEl.classList.add('show');
+      if (statusTimer) clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => { if (statusEl) statusEl.classList.remove('show'); }, 4200);
+    } catch (e) { /* 隔离 */ }
+  }
+  function bigNotify(title, text) {
+    try {
+      if (typeof localStorage !== 'undefined' && localStorage.getItem(NB_KEY) === '1') return;
+      const r = ensureRoot();
+      if (!bigEl || !r.contains(bigEl)) {
+        bigEl = document.createElement('div');
+        bigEl.id = 'af-notify-big';
+        bigEl.innerHTML = '<div class="af-nb-art" style="color:var(--af-c-wood)">' + nbIllustration() + '</div>' +
+          '<div class="af-nb-body"><div class="af-nb-title"></div><div class="af-nb-text"></div>' +
+          '<div class="af-nb-row"><button type="button" class="af-btn" data-nb-ok>好</button>' +
+          '<label class="af-nb-dont"><input type="checkbox" data-nb-dont> 不再自动弹出</label></div></div>';
+        r.appendChild(bigEl);
+        AFUI.on(bigEl.querySelector('[data-nb-ok]'), () => hideBig(), { cls: false });
+        const dont = bigEl.querySelector('[data-nb-dont]');
+        dont.addEventListener('change', () => {
+          try { localStorage.setItem(NB_KEY, dont.checked ? '1' : '0'); } catch (e) {}
+          if (dont.checked) hideBig();
+        });
+      }
+      bigEl.querySelector('.af-nb-title').textContent = String(title || '值得记一笔');
+      bigEl.querySelector('.af-nb-text').textContent = String(text || '');
+      bigEl.style.display = 'block';
+      if (bigTimer) clearTimeout(bigTimer);
+      bigTimer = setTimeout(hideBig, 6000);
+    } catch (e) { /* 隔离 */ }
+  }
+  function hideBig() {
+    if (bigEl) bigEl.style.display = 'none';
+    if (bigTimer) { clearTimeout(bigTimer); bigTimer = null; }
+  }
+  hideBig._af = true;
+  /** level: 'small' | 'mid' | 'big'；mid 复用 toast（同屏 ≤3、瞬时节点不占常驻预算） */
+  AFUI.notify = function (level, msg, opts) {
+    if (!msg) return;
+    const text = String(msg);
+    try {
+      if (level === 'small') { statusLine(text); return; }
+      if (level === 'big') { bigNotify((opts && opts.title) || '值得记一笔', text); return; }
+      toast(text, (opts && opts.type) || 'info');
+    } catch (e) { /* 隔离：反馈层失败不影响游戏 */ }
   };
 
   // ---------- 引导：全局监听立即安装；rail 自动收拢等 body 就绪 ----------

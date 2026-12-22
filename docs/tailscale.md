@@ -11,8 +11,8 @@
 ## 2. 房主启动服务器
 
 ```bash
-cd AgentFarm2-village-rhapsody
-AF_NO_TUNNEL=1 PORT=8080 node server/afserver.mjs
+cd AgentFarm2-push1
+AF_NO_TUNNEL=1 PORT=8080 node server/src/index.ts
 ```
 
 `AF_NO_TUNNEL=1` 跳过 cloudflared，避免隧道抢占 8080 干扰本地连接。
@@ -60,8 +60,8 @@ node tools/backup-saves.mjs --push
 
 ```bash
 # 房主机器
-cd AgentFarm2-village-rhapsody
-AF_NO_TUNNEL=1 PORT=8080 node server/afserver.mjs
+cd AgentFarm2-push1
+AF_NO_TUNNEL=1 PORT=8080 node server/src/index.ts
 ```
 
 浏览器开 `http://localhost:8080/`，逐条确认：

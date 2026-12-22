@@ -45,10 +45,10 @@
 node tools/verify-hosted-move.mjs
 ```
 
-服务器：
+服务器（当前入口 TS 权威服务端；legacy server/afserver.mjs 仅协议回归对照用）：
 
 ```bash
-node server/afserver.mjs
+node server/src/index.ts
 ```
 
 Agent：

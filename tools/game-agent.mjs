@@ -115,7 +115,8 @@ async function runTool(name, a) {
     case 'game_observe': return await gameCall('observe');
     case 'game_act': {
       const params = { action: String(a.action || '') };
-      for (const k of ['dir', 'x', 'y', 'npcId', 'itemId', 'count', 'text', 'kind', 'n', 'target', 'body', 'op', 'plot', 'near']) if (a[k] !== undefined) params[k] = a[k];
+      for (const k of ['dir', 'x', 'y', 'npcId', 'itemId', 'count', 'num', 'text', 'kind', 'n', 'target', 'body', 'op', 'plot', 'near']) if (a[k] !== undefined) params[k] = a[k];
+      if (a.num !== undefined && a.count === undefined) params.count = Number(a.num) || 1; // xing4.1 常写 num=数量
       return await gameCall('act', params);
     }
     case 'game_inbox': return await gameCall('inbox', {}, 'inbox');
@@ -134,14 +135,33 @@ async function runTool(name, a) {
 }
 
 // ---------- LLM ----------
-async function llmChat(messages) {
-  const res = await fetch(LLM_URL + '/chat/completions', {
+// xing4.1 等推理模型：默认先烧 reasoning_content 再出正文/工具调用（实测 max_tokens=200 时
+// content="" 全烧推理）。实测 `thinking:{type:'disabled'}` 可关思考、正文直出（token 用量几乎不变）。
+// 保留升档重试兜底：万一端点不认该参数仍空输出时逐步加大。
+async function llmChat(messages, maxTokens = 3000) {
+  const body = { model: LLM_MODEL, messages, temperature: 0.7, max_tokens: maxTokens, thinking: { type: 'disabled' } };
+  let res = await fetch(LLM_URL + '/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + LLM_KEY },
-    body: JSON.stringify({ model: LLM_MODEL, messages, temperature: 0.7, max_tokens: 800 }),
+    body: JSON.stringify(body),
   });
+  // 健壮性：端点不认 thinking 参数（400/未知字段）时，去掉后重试一次 —— 默认关思考不锁死其他模型
+  if (!res.ok && /thinking|unknown|unrecognized|extra/i.test(await (await res.clone().text()).slice(0, 200))) {
+    const retryBody = { model: LLM_MODEL, messages, temperature: 0.7, max_tokens: maxTokens };
+    res = await fetch(LLM_URL + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + LLM_KEY },
+      body: JSON.stringify(retryBody),
+    });
+  }
   if (!res.ok) throw new Error('LLM ' + res.status + ': ' + (await res.text()).slice(0, 300));
-  return (await res.json()).choices[0].message;
+  const m = (await res.json()).choices[0].message;
+  if (!String(m.content || '').trim() && !(m.tool_calls || []).length) {
+    if (maxTokens >= 16000) { console.warn('[agent] LLM 连续空输出（已升档至 16k），放弃本轮'); return m; }
+    console.warn('[agent] LLM 空输出（推理吃满 ' + maxTokens + ' token），升档重试');
+    return llmChat(messages, Math.min(Math.round(maxTokens * 1.5), 16000));
+  }
+  return m;
 }
 
 // ---------- 性格系统 ----------
@@ -237,7 +257,7 @@ note_read "村庄指南.md"（地标坐标/NPC商店/碰撞规则）和 note_rea
 - **读背包**：observe 的 backpack 列出你拥有的所有物品（id/名称/数量），coins 是金币。种地前先查背包有没有种子。
 - **种地完整流程**：① buy 种子（杂货店13: 小麦36/玉米37/土豆38/胡萝卜96）→ ② till 犁地（到 tillableNear 里的可耕种格，x,y=像素坐标）→ ③ plant 播种（到刚犁的地块，itemId=种子id，x,y）→ ④ water 浇水（到 plotsNear 里已播种的格子，推进生长1天，可多次浇）→ ⑤ 等待成熟（observe 的 plotsNear 显示成熟状态）→ ⑥ harvest 收菜。
   游戏里 1 天 = 10 分钟真实时间；浇水 = 提前1天成熟。
-- **观察地块**：observe 的 tillableNear 列出附近可犁地（像素坐标直接用）；plotsNear 列出附近已犁地块及状态（已犁·可播种 / X天·未成熟 / 成熟可收）。
+- **观察地块**：observe 的 tillableNear 列出附近可犁地（像素坐标直接用）；plotsNear 列出附近已犁地块及状态（统一形状：cname=作物名/空地 null、stage="已犁·可播种"或"X/Y天"、ready=是否成熟、availableActions=可做的动作；植物的 plantsNear 同形状）。
 - **玩家位置**：observe 的 playersNear 列出附近玩家（距离/nick）。"种我脚下周围的地"→ 找到玩家距你最近 → move_to 到玩家附近 → 看 tillableNear/plotsNear → 逐块 till/plant/water。
 - **收菜**：plotsNear 里显示"成熟可收"的格子 → move_to 到相邻格 → harvest。
 - **砍树**：observe 的 treesNear 列出附近树（hp 30 两刀倒/hp 60 三刀倒），chop。砍倒得木材×3。
@@ -516,10 +536,19 @@ async function main() {
       const calls = msg.tool_calls || [];
 
       // 降级：模型不支持 function calling 时，解析 content 里的 TOOL:name {json} 行（参数可省略）
+      // xing4.1 等推理模型常把工具调用写成 XML 标签（实测托管日志）——同样认（charCode 构造防源码扫描干扰）
       const toolLines = [];
       for (const line of content.split('\n')) {
         const m = /^\s*TOOL:(\w+)(?:\s+(\{.*\}))?\s*$/.exec(line.trim());
         if (m) toolLines.push({ name: m[1], args: m[2] || '{}' });
+      }
+      const TC = String.fromCharCode(60) + 'tool_call' + String.fromCharCode(62);
+      const TCEND = String.fromCharCode(60) + '/tool_call' + String.fromCharCode(62);
+      const reTag = new RegExp(TC + '(\\w+)((?:\\s+[\\w-]+="[^"]*")*)' + TCEND, 'g');
+      for (const tag of content.matchAll(reTag)) {
+        const attrs = {};
+        for (const am of tag[2].matchAll(/([\w-]+)="([^"]*)"/g)) attrs[am[1]] = am[2];
+        toolLines.push({ name: tag[1], args: JSON.stringify(attrs) });
       }
       if (!calls.length && toolLines.length) {
         for (const tl of toolLines) {

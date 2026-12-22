@@ -3,6 +3,7 @@
 //           碰撞网格索引越界、单步移动穿墙、场景切换门户、宅基地/出生点分配。
 // 约定：断言的是「正确行为」，失败即缺陷；每条失败测试都在注释里写明 file:line 证据。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -18,7 +19,7 @@ import {
   loadHomeSlots, homeSpawnPx, slotOfPlayer, spawnSlotFor, type HomeSlotDoc,
 } from '../../src/world/spawn-slots.ts';
 
-const DATA = path.resolve(new URL('../../../data', import.meta.url).pathname);
+const DATA = path.resolve(fileURLToPath(new URL('../../../data', import.meta.url)));
 
 /** 只填 grid.ts/blockedHouse 用得到的字段的 Tables 替身（不读盘） */
 function stubTables(w: number, h: number, blocked: number[]): Tables {

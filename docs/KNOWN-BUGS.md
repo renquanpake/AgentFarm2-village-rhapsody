@@ -24,15 +24,15 @@
 | 鉴权与沙箱 | `edge-auth.test.ts` | 8 | 0 |
 | 协议与输入校验 | `edge-protocol.test.ts` | 0 | 0 |
 | 经济与市场 | `edge-market.test.ts` | 10 | 9 |
-| 存档与持久化 | `edge-persistence.test.ts` | 3 | 16 |
+| 存档与持久化 | `edge-persistence.test.ts` | 19 | 0 |
 | 时间/日程/农业 | `edge-timefarm.test.ts` | 3 | 13 |
 | 导航与碰撞 | `edge-navigation.test.ts` | 0 | 13 |
-| 认知与 LLM | `edge-cognition.test.ts` | 0 | 15 |
-| **合计** | 9 个测试文件 / 244 条用例 | **24** | **66** |
+| 认知与 LLM | `edge-cognition.test.ts` | 6 | 9 |
+| **合计** | 9 个测试文件 / 244 条用例 | **46** | **44** |
 
 ---
 
-## 已修复（22）
+## 已修复（40）
 
 ### 第一批：网关鉴权与输入（`src/gateway/http.ts`）
 
@@ -143,30 +143,53 @@
 > 说明：#17 的原始测试本身有缺陷（重载时误传 `init: false`，构造器直接 return 根本没读盘），
 > 属于假阳性。缺陷（登记缺失）是真的，测试已修正并改为真实读盘验证。
 
+### 第五批：存档安全与发布工程止血（P0-5，2026-12-22，`edge-persistence.test.ts` 16 条 it.fails 全部转绿）
+
+21. **截断/空/乱码/结构异常存档被当成「无档」直接覆盖**（高危，现场销毁无备份）：`loadJson` 把解析异常吞成 fallback，构造走「无档」分支，随后迁移的 persist 立刻把空白档写回同一路径。→ 加载前严格校验（`loadSaveDocStrict` 区分 missing/empty/invalid-json/bad-structure）；坏档隔离取证（`world.json.corrupt-<ts>` 副本）后从 `.bak` → backups 目录恢复；无备份时新档暂存 `world.json.boot-new`，原坏档保持原位；`persist` 原子写（tmp+rename，旧档留 `.bak`）。
+22. **`datas` 非数组/含 null 项构造直接抛异常**：结构异常与非法 JSON 的降级路径不一致。→ 严格校验统一走隔离恢复，结构异常条目跳过不崩。
+23. **NaN/Infinity 经 JSON 往返洗成 null**：坏坐标/坏时间落盘变 null、读回变 0，无人知晓。→ `sanitizeSaveValue` 落盘前递归归零并告警。
+24. **uid 含下划线时存档键编码不是单射**：`knapData_a_b` 读回切成 name='knapData_a' + uid='b'，整份玩家数据挂到别人桶。→ persist 侧 `encodeUidPart`（`_`→`__`），`bucketOf` 从右往左跳过转义序列找注册名，`importSave` 侧 `decodeUidPart` 还原（旧历史键也正确归位）。
+25. **高版本存档被降级打开**：一次 persist 永久删掉未知桶并把版本号写回旧版。→ `doc.version > SAVE_VERSION` 时拒绝迁移（`futureVersion`），未知无主键原样留 world，persist 按原版本写回。
+26. **迁移全被 flag 跳过时版本号永不落盘**：文档承诺「只回写版本号」但实现只在 applied 时 persist。→ `runMigrations` 无条件 persist。
+27. **`migratePlantBucket` 缺村庄桶时一株不搬却置幂等标志**：作物永久搁浅旧桶。→ 村庄桶缺失时先创建再搬（不再短路）。
+28. **`repairStrayBuckets` 用幽灵桶旧值覆盖 world 已修复的新值**：历史残留顶掉现行数据。→ 只填空（`!this.world.has(name)` 才搬）。
+29. **版本号被回退时迁移整体重放（坐标二次位移）**：幂等只靠 globals flag。→ `migrateWorldCoords` 记内容标记 `afCoordShift{by: farmLeft}`，重放直接跳过（save-guard 同步把该键列入服务端专属黑名单）。
+30. **超大值按字符数而非字节判定**：900KB 中文通过 512KB「字节」上限。→ `Buffer.byteLength(...,'utf8')`。
+31. **瞬移拦截后缓存被写入作弊坐标**：被拒坐标成了下一次比较基准，「发一次 4000px（拒）→ 再发同一坐标（放行）」两步绕过。→ 缓存只记放行的权威坐标。
+32. **同库两个 EventLog 实例事件重号**：seq 由内存 lastSeq+1 推算，与落库 AUTOINCREMENT 不一致。→ append 后 `SELECT seq ... WHERE rowid = ?` 回读，返回值与落库一致。
+33. **EventSchemas 从未接入 append**：畸形事件静默入库，回放把字段洗成 null/NaN 覆盖既有值。→ append 接 schema 校验（不合 schema 告警留痕），applyEvent 的 crop.watered/autowatered 改部分更新（缺字段不覆盖）。
+34. **structuredHash 对 Map 插入顺序敏感**：线上 join 序 vs 回放事件序产生假警报。→ players/agentPos 域按 key 排序。
+35. **入村克隆的空壳 afTasks 入哈希致回放永久漂移**：afTasks 只有「有内容」的才进结构化哈希，空壳（{list:{},done:{}}）不入。
+36. **同一 slot 双进程无单写者互斥**：后写覆盖前写，静默丢档。→ slot 目录内 `.af-instance.lock`（pid/host/startedAt），跨进程活锁拒绝启动（陈旧锁 reclaim 前留取证副本）；同进程重建允许（测试模拟重启模式）。live 演练实测：第二进程被拒 + 第一进程档完好。
+
+配套观测（P0-5 尾）：`/af/metrics` 接入 save-guard 拒写计数（按原因分类）、动作失败码分布（`actionFailures`）、WS 重连计数（`reconnects`）——不新增面板。
+
+### 第六批：Agent 可观测性/回执/身份 + 托管可靠性（P1-1/P1-2，2026-12-22，`edge-cognition.test.ts` 6 条 it.fails 转绿）
+
+37. **托管子进程完全绕过每日预算熔断**（认知区）：托管拿明文 Key 直连 provider，服务端预算闸不可见、用量不落 `llm_usage`。→ `ManagedAgentManager.start()` spawn 前先 `budgetStatus` 判闸（`AF_LLM_DAILY_TOKENS` 已熔断则拒绝启动，跨天自动恢复；db 异常 fail-open 与闸口径一致）。
+38. **并发窗口内预算闸全量放行**（认知区）：旧「预检 + 后扣」同一 tick 100 个并发请求全过（剩 10 token 放行 100 个）。→ `meteredRoute` 改为**预检即预留**（`RESERVE_TOKENS=2500`，真实 usage 回来多退少补，60s TTL 兜底回收；缓存命中不预留）——超发压到 ceil(limit/预留)。
+39. **provider 不返回 usage 时预算永不累计**（认知区）：→ chat/embed 按 completion 文本长度估算兜底计量（`estimateTokens`），闸对这类 provider 重新生效。
+40. **LLM 返回空串不降级**（认知区）：`content` trim 后为空归一为 `null`，调用方 `?? fallback` 回落 tagline，空白对话气泡不再透传。
+41. **密文解不开时 chat 抛异常**（认知区）：`AF_AES_KEY` 轮换/密文损坏时 `decryptKey` 的 GCM 错会穿透「LLM 层永不抛、只降级」契约。→ `meteredRoute` 把 `routeForAgent` 包进 try，解密失败降级 `source='none'` + 告警留痕。
+42. **provider 错误响应体原样回显 → Key 抖给前端**（认知区）：探针 detail 把 401 报错体前 160~300 字原样透传（`Incorrect API key provided: sk-xxx`）。→ `redactBody()` 先打码（sk-/Bearer/`key=`/32+ 位裸 token）再进 detail。
+
+同批 P1-1 契约改动（不是缺陷登记，是冻结契约落地）：
+
+- **契约 1 observe 投影统一**：`plantsNear`/`plotsNear` 改走 `allWorldCrops()`（世界 plantData 桶**全部场景**的 farmType=1 作物，按 uId 去重——Agent act plant 与玩家/原版播种合并后的产物都在内，含 HOME_MAP 老作物），每条统一 `{gx,gy,cname,stage,growthDay,growDays,watered?,owner,ready,availableActions}`；`farm.plots` 只留位置引用 `{gx,gy,px,py,owner}`（去掉 plantUID，消除双源不一致）；动作回执后下一轮 observe 立即可见（无缓存层）。
+- **契约 2 回执分层**：`result`/`act_result` 统一 `{ok,action,code?,message,data?,stateRev}`（`message` 纯人话；`msg` 保留为兼容别名）；流水 detail 走 `buildOpDetail()`（结果人话 + 关键格坐标「种了什么/哪格」+ `taskRewardsOf()` 任务奖励「奖励多少」），`humanizeDetail()` 剥 `id=/uId=/growDay=` 实现细节。
+- **契约 3 身份一致**：`agentDisplayName()`（habits.ts）= 人设卡名（`afCardAssign` → personalities.json 卡面称呼）> agent.md 自定义名 > 账号昵称 > 用户名 > uid；observe / agent_status / agent_reply / recap 条目与 `/af/agent-recap`、`/af/diary` 统一携带，替换署名账号名。
+- **精力/自主决策引擎接线（最小闭环）**：`consumeEnergy` 接进 act-service 成功动作（按 `ENERGY_COST` 扣，夹 [0,100]，落 `playerData.afEnergy`）；`decideNextAction`/`scoreActivities` 接进 `runNightlySleep`（精力耗尽强制休眠并跳过夜间 LLM 计划省 Key；决策结果落 daily 目标可回放，打分 Top3 进日志）。死代码清零（it.fails「无生产调用点」转绿）。
+
 ---
 
-## 仍钉住（66）
+## 仍钉住（44）
 
 以下每条在对应测试文件里都是 `it.fails`，标题即缺陷描述，测试体带 `file:line` 与触发条件。
 
-### 存档与持久化（16）— 数据丢失风险最高
+### 存档与持久化（0）— P0-5 已全部收口（见上方第五批 21-36）
 
-- 截断/空存档被当成「无档」，构造期就把原文件覆盖成空白档（**现场销毁、无备份**）
-- `datas` 不是数组或含 `null` 时构造直接抛 `TypeError`，异常存档无法降级启动
-- `NaN`/`Infinity` 经 JSON 往返变 `null`：坏数值被洗成占位符且无人报错
-- **uid 含下划线时存档键编码不是单射**：整份玩家数据重启后挂到别人桶上
-- 高版本存档被降级打开：一次 persist 就永久删掉未知桶
-- 迁移全被 flag 跳过时版本号永不落盘（文档承诺「只回写版本号」但实现不写）
-- `migratePlantBucket` 一株没搬就置幂等标志 → 作物永久搁浅在旧桶
-- `repairStrayBuckets` 用幽灵桶旧值覆盖 world 里已修复的新值
-- 版本号可回退时迁移整体重放（坐标二次位移，10 → 24）
-- 超大值按字符数而非字节判定（900KB 中文通过 512KB「字节」上限）
-- 瞬移拦截后缓存被写入作弊坐标 → 同一坐标重发即放行
-- `EventLog.append` 返回的 seq 与落库 seq 不一致（事件重号）
-- `EventSchemas` 从未接入 `append` → 畸形事件静默入库
-- `structuredHash` 对 Map 插入顺序敏感 → 同一逻辑状态不同哈希
-- 玩家入村不入事件流 → 回放永远重建不出 `afTasks`
-- 同一 slot 被两个进程打开无单写者互斥 → 后写覆盖前写
+（2026-12-22：16 条高风险 it.fails 全部转绿 —— 截断/空档现场销毁、NaN/Infinity、
+uid 下划线碰撞、双进程无锁、事件重号、哈希顺序敏感等。）
 
 ### 导航与碰撞（13）— 穿墙/卡死
 
@@ -184,14 +207,8 @@
 - 第 9 名玩家与第 8 名共用同一出生像素（叠身 + 串门）
 - `spawnSlotFor(1)` 实测偏移 40px，与注释「无偏移」不符
 
-### 认知与 LLM（15）
+### 认知与 LLM（9）
 
-- **托管子进程完全绕过每日预算熔断**，且用量不落 `llm_usage`
-- 并发窗口内预算闸全量放行（剩 10 token 仍放行 100 个请求）
-- provider 不返回 usage 时预算永不累计，闸永不触发
-- LLM 返回空串不降级 → 玩家看到空白 NPC 对话
-- 密文解不开（`AF_AES_KEY` 轮换/密文损坏）时 chat 抛异常而非降级
-- 精力/睡眠/自主决策引擎是死代码（无生产调用点）
 - 八卦播给任意玩家（含陌生人），与「好感≥60 的共同好友」设计不符
 - 八卦可信度随**敌意**上升（好感 -20 比 +20 更可信）
 - 三元组抽取：多段 JSON 因贪婪正则整批丢失
@@ -199,8 +216,8 @@
 - 次日计划请求的 user 消息无长度上限（人设字段可撑到 20 万字符）
 - `clip` 只清 `\r\n`，U+2028/U+2029/U+0085 可伪造独立指令行
 - `consumeEnergy` 只夹下界，负 cost 造出 105 点精力
-- provider 错误响应体原样回显 → 401 会把玩家 API Key 抖给前端
 - 画报日报窗口参数越界反向放大（`limit=-3` 报 7 条、`limit=0` 报全量）
+- （2026-12-22：托管预算闸 / 并发预留 / usage 估算 / 空串降级 / 密文降级 / Key 脱敏 / 精力引擎接线 7 条已转绿，见上方第六批 37-42 + 契约改动）
 
 ### 时间/日程/农业（13）
 

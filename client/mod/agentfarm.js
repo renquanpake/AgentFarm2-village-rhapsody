@@ -12,6 +12,24 @@
   if (window.__AF_MOD__) return;
   window.__AF_MOD__ = true;
 
+  /* P0-3：单一状态源（af-state.js 先于本文件加载；缺失时全部走降级分支，不炸主流程） */
+  const AFSTATE = window.__AF_STATE__ || null;
+
+  /* P0-4：登录态与游戏态分离 —— 世界未就绪前隐藏全部游戏 HUD/右侧入口
+     （登录页只留登录/注册/邀请；afEnterWorldUI 就绪后摘掉 af-preworld） */
+  try {
+    const pc = document.createElement('style');
+    pc.id = 'af-preworld-css';
+    pc.textContent = 'body.af-preworld #af-ui-root,body.af-preworld #af-extra-root,body.af-preworld #af-wxdm-btn,body.af-preworld #af-wxdm-panel,' +
+      'body.af-preworld #af-delegate-btn,body.af-preworld #af-claim-btn,body.af-preworld #af-report-btn,body.af-preworld #af-help-btn,body.af-preworld #af-settings-btn,' +
+      'body.af-preworld #af-village-today,body.af-preworld #af-npc-ticker,body.af-preworld #af-acct-stack,' +
+      'body.af-preworld #af-bigmap-btn,body.af-preworld #af-relay-btn,body.af-preworld #af-poi-btn,' +
+      'body.af-preworld #af-more-btn,body.af-preworld #af-village-journal{display:none !important;}' +
+      'body.af-preworld.af-loading #af-extra-root{display:block !important;}';
+    (document.head || document.documentElement).appendChild(pc);
+    (document.body || document.documentElement).classList.add('af-preworld');
+  } catch (e) {}
+
 // 统一点击绑定入口（R4.4）：一律走 AFUI.on 拿三态 + 结果反馈。
 // AFUI 缺失时只告警一次，不再偷偷回退原生 addEventListener —— 回退会让面板按钮绕过三态覆盖，规则形同虚设。
 let __afOnWarned = false;
@@ -177,21 +195,99 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
   // {t:'error', code:'bad_msg'}。这里记录发送时刻，收到 bad_msg 时把「为什么没生效」说清楚，
   // 而不是让按钮点下去像什么都没发生（旧 UI 的「假成功」就是这么来的）。
   let afActSentAt = 0, afActBlocked = false, afActGapToldAt = 0;
+  /* P0-2a 能力协商状态：welcome.capabilities.playerAct（缺失=false 保守置灰） */
+  let afPlayerAct = false;
+  /* P0-2a：能力协商到达后统一应用 —— 市场按钮置灰/恢复 + 市场警告条口径 + 农田面板重渲染 */
+  function afApplyCaps(playerAct) {
+    try {
+      const place = document.getElementById('af-market-place');
+      if (place) {
+        place.classList.toggle('af-off', !playerAct);
+        place.title = playerAct ? '' : '当前需由 Agent 代做（点击即委托）';
+      }
+      document.querySelectorAll('#af-market-bd [data-cancel]').forEach(b => {
+        b.classList.toggle('af-off', !playerAct);
+        b.title = playerAct ? '' : '当前需由 Agent 代做（点击即委托）';
+      });
+      const warn = document.getElementById('af-market-warn');
+      if (warn) {
+        warn.style.display = playerAct ? 'none' : 'block';
+        if (!playerAct) warn.textContent = '农事和交易由你的 Agent 代做：挂单/撤单点这里即转委托（按钮已置灰）。';
+      }
+      if (typeof window.__AF_FARM_REFRESH__ === 'function') window.__AF_FARM_REFRESH__();
+    } catch (e) { console.warn('[AF] 能力协商应用失败：', e && e.message); }
+  }
+  window.__AF_CAPS__ = afApplyCaps;
+
+  /* P0-2a 玩家→Agent 委托出口：复用已验证的 {t:'agent_msg',text} 收件箱通道（L4173 同款），
+     不再白发必被协议白名单拒绝的 t:'act'。文案只说结果 + 唯一下一步。 */
+  function afDelegateAsk(text) {
+    if (!connected || !ws || ws.readyState !== 1) { toast('还没连上服务器，委托没发出去', 'err'); return false; }
+    try {
+      ws.send(JSON.stringify({ t: 'agent_msg', text: String(text) }));
+      toast('已把这件事交给你的 Agent，去聊天里等回话', 'ok');
+      return true;
+    } catch (e) { toast('委托没发出去：' + ((e && e.message) || e), 'err'); return false; }
+  }
   function afActGapHint() {
     if (Date.now() - afActGapToldAt < 15000) return;
     afActGapToldAt = Date.now();
-    const msg = '服务端未开放「玩家端 act」：/ws 协议白名单里只有 Agent 通道 /agent 能发 act，本次操作没被执行。请让 Agent 代做，或让房主升级服务端（把 act 加进玩家通道）。';
-    toast(msg, 'err');
-    if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', '❌ ' + msg);
+    const msg = '农事和交易现在由你的 Agent 代做：点对应按钮就会把委托发给 Agent（按钮已置灰）。';
+    toast(msg, 'info');
+    if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', 'ℹ️ ' + msg);
   }
+  /* P0-2a：playerAct=false 时不再发送 t:'act'（服务端协议白名单必拒），
+     转成一句人话委托投进 Agent 收件箱。返回 false 表示「没直发」。 */
+  /* P0-3：playerAct=true 时点击进 pending 禁用态，只认 requestId 回执更新（成功刷新/失败回滚+人话原因）。
+     playerAct=false 分支保留：委托 Agent（上一轮成果，不回退）。 */
+  let afActSeq = 0;
   function afSendAct(action, extra) {
-    if (!connected || !ws || ws.readyState !== 1) { toast('未连接服务器，' + action + ' 未发送', 'err'); return false; }
-    try {
-      ws.send(JSON.stringify(Object.assign({ t: 'act', action: action }, extra || {})));
-      afActSentAt = Date.now();
-      return true;
+    if (!afPlayerAct) {
+      const px = extra && (extra.x != null) ? ('（位置 ' + Math.round(extra.x) + ',' + Math.round(extra.y || 0) + '）') : '';
+      const item = extra && extra.itemId != null ? ('物品 ' + extra.itemId) : '';
+      const qty = extra && extra.qty != null ? (' ×' + extra.qty) : '';
+      const trade = action === 'trade' && extra && extra.op
+        ? ({ place: '挂单', cancel: '撤单' }[extra.op] || extra.op) : null;
+      const verb = { till: '犁地', water: '浇水', harvest: '收获', plant: '播种',
+        place: '安装洒水器', buy: '购买', recycle: '回炉', trade: trade || '交易' }[action] || action;
+      const detail = trade ? ('：' + ({ buy: '买入', sell: '卖出' }[extra.side] || '') +
+        (item ? ' ' + item : '') + (extra.price != null ? ' 单价 ' + extra.price : '') +
+        (extra.qty != null ? ' 数量 ' + extra.qty : '')) : (item ? ' ' + item + qty : '');
+      afDelegateAsk('（玩家委托）请帮我' + (trade ? '在市场上' : '把这块地') + verb + detail + px + '。');
+      return false;
     }
-    catch (e) { toast('发送失败：' + ((e && e.message) || e), 'err'); return false; }
+    if (!connected || !ws || ws.readyState !== 1) { toast('还没连上服务器，' + action + '没发出去', 'err'); return false; }
+    // requestId：客户端自增，回执只认它更新 pending（乱序/重复回执不会误开别的按钮）
+    const requestId = 'afact' + (++afActSeq) + '_' + Date.now();
+    try {
+      ws.send(JSON.stringify(Object.assign({ t: 'act', action: action, requestId: requestId }, extra || {})));
+      if (AFSTATE) { try { AFSTATE.beginAct(requestId, action, extra || {}); } catch (e) {} }
+      afActSentAt = Date.now();
+      return requestId;
+    } catch (e) { toast('发送失败：' + ((e && e.message) || e), 'err'); return false; }
+  }
+  /** pending 三态：点击后禁用按钮并打 requestId 标记，回执到达由 afResolvePending 恢复 */
+  function afSetPending(el, requestId) {
+    if (!el || !requestId) return;
+    try {
+      el.disabled = true;
+      el.classList.add('af-pending');
+      el.setAttribute('data-af-rid', String(requestId));
+      el.__afRid = requestId;
+    } catch (e) {}
+  }
+  function afResolvePending(requestId) {
+    if (!requestId) return;
+    if (AFSTATE) { try { AFSTATE.endAct(requestId); } catch (e) {} }
+    try {
+      document.querySelectorAll('[data-af-rid]').forEach(el => {
+        if (el.getAttribute('data-af-rid') === String(requestId)) {
+          el.disabled = false;
+          el.classList.remove('af-pending');
+          el.removeAttribute('data-af-rid');
+        }
+      });
+    } catch (e) {}
   }
   /** af-trade: 当前站立格（像素 → 格）；取不到时退回最近一次服务端权威坐标 */
   function afMyCell() {
@@ -220,6 +316,8 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
         background: var(--af-c-glass-panel); color: var(--af-c-text); font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px); transition:filter var(--af-d-instant) ease; }
       .af-trade-btn:hover { filter: brightness(1.15); }
       .af-trade-btn[disabled], .af-trade-btn.af-off { opacity: .45; cursor: not-allowed; }
+      /* P0-3：pending 三态 —— 等回执期间禁用（只认 requestId 回执更新） */
+      .af-trade-btn.af-pending { opacity: .45; cursor: progress; }
       .af-trade-btn.pri { border-color: var(--af-c-gold); color: var(--af-c-gold); }
       .af-trade-btn.on { background: var(--af-c-moss); color: var(--af-c-light); border-color: var(--af-c-moss); }
       .af-trade-seg { display: inline-flex; gap: 0; }
@@ -344,16 +442,22 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
       startGame();
     }
     function startGame() {
+      // P0-4：分阶段 loading —— 登录成功 → 正在读取存档 → 正在唤醒村庄 → 进入家门口
+      afLoadOverlay('正在读取存档…');
       const r = loadWorldFromServer();
       if (!r.ok) {
-        if (r.reason === 'auth') { LS.removeItem('af_token'); LS.removeItem('af_uid'); LS.removeItem('af_nick'); token = ''; showLoginUI('登录已过期，请重新登录'); }
-        else showLoginUI(r.msg || '服务器连接失败，请重试');
+        if (r.reason === 'auth') {
+          LS.removeItem('af_token'); LS.removeItem('af_uid'); LS.removeItem('af_nick'); token = '';
+          showLoginUI('登录已过期，请重新登录');
+        } else {
+          afLoadFail((r.msg || '服务器连接失败，请重试') + '（凭证已保留，可直接重试）', startGame);
+        }
         return;
       }
       const loginEl = document.getElementById('af-login');
       if (loginEl) loginEl.remove();
       bootReady = true;
-      if (window.__AF_ORIG_BOOT__) window.__AF_ORIG_BOOT__();
+      if (window.__AF_ORIG_BOOT__) window.__AF_ORIG_BOOT__();  // 原版 boot（Cocos 资源加载由原版进度条承担）
       startNetwork();
       // 登录成功后立即预热小地图数据，首次打开时直接同步贴图零闪现
       if (token) prewarmVillageMap();
@@ -599,16 +703,22 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     // 朋友打开 https://你的域名 → SERVER 自动 = 该域名 → API/WS 全指向它
     // 仅本地开发/内网场景才需要手动改地址（viewJoin 保留作备选）
     function viewMode() {
+      // P0-4：认证后单一主按钮 —— 有凭证走「继续游戏」（自动登录直进当前存档槽，
+      // 跳过重复菜单），无凭证走「进入村庄」（登录/注册/邀请）
+      const hasToken = !!(LS.getItem('af_token'));
       setView(`
         <div class="box" style="text-align:center;">
           <h2>🏡 乡村狂想曲 · 联机版</h2>
-          <p class="sub">点击下方登录或注册，直接进入游戏</p>
-          <button class="btn btn-primary" id="af-enter-btn" style="width:100%;font-size:var(--af-font-size-md);">进入</button>
+          <p class="sub">${hasToken ? '欢迎回来，点一下直接回到你的村庄' : '点击下方登录或注册，直接进入游戏'}</p>
+          <button class="btn btn-primary" id="af-enter-btn" style="width:100%;font-size:var(--af-font-size-md);">${hasToken ? '▶ 继续游戏' : '🏡 进入村庄'}</button>
           <a class="back" id="af-join-link" style="display:inline-block;margin-top:12px;">🚪 手动连接其他房间</a>
           <div class="misc" id="af-room-info" style="text-align:left;margin-top:14px;font-size:var(--af-font-size-xs);line-height:1.8"></div>
-          <div class="foot-hint">默认连接你当前打开的地址所在服务器</div>
+          <div class="foot-hint">${hasToken ? '上次玩到的存档会自动载入' : '默认连接你当前打开的地址所在服务器'}</div>
         </div>`);
-      AFUNI.on(d.querySelector('#af-enter-btn'), () => viewLogin(() => SERVER));
+      AFUNI.on(d.querySelector('#af-enter-btn'), () => {
+        if (LS.getItem('af_token')) tryAutoLogin();  // 单一主按钮：有凭证直接继续（自动跳过重复菜单）
+        else viewLogin(() => SERVER);
+      });
       AFUNI.on(d.querySelector('#af-join-link'), viewJoin, { cls: false });
       // 房主开房后第一屏就要看到公网地址，否则只能去翻终端日志
       renderRoomInfo(d.querySelector('#af-room-info'));
@@ -622,6 +732,8 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
   // 自动登录：有 token → /af/me 换 uid → 拉存档 → boot
   function tryAutoLogin() {
     if (!token) { showLoginUI(); return; }
+    // P0-4：继续游戏 = 单一主按钮的入口，分阶段 loading（读取存档 → 唤醒村庄 → 进家门口）
+    afLoadOverlay('正在读取存档…');
     try {
       const xhr = new XMLHttpRequest();
       xhr.open('GET', SERVER + '/af/me?token=' + encodeURIComponent(token), false);
@@ -642,14 +754,14 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
           token = '';
           showLoginUI('登录已过期，请重新登录');
         } else {
-          showLoginUI(r.msg || '载入存档失败，请重试');
+          afLoadFail((r.msg || '载入存档失败') + '（凭证已保留，可直接重试）', tryAutoLogin);
         }
         return;
       }
     } catch (e) {
       // boot/开网阶段的异常绝不能被当成「登录过期」：那会把玩家永久挡在门外且原因完全误导
       console.warn('[AF] 自动登录流程异常（凭证保留，可重试）:', e && (e.stack || e.message || e));
-      showLoginUI('进入游戏时出错：' + (e && e.message || e) + '（凭证已保留，可直接重试）');
+      afLoadFail('进入游戏时出错：' + (e && e.message || e) + '（凭证已保留，可直接重试）', tryAutoLogin);
       return;
     }
     LS.removeItem('af_token'); LS.removeItem('af_uid'); LS.removeItem('af_nick');
@@ -718,18 +830,22 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     try { hud = window.AFUNI && window.AFUNI.hud ? window.AFUNI.hud : null; } catch (e) {}
     if (!hud) return;
     hud.ensure();
-    // TL 金币：读 LS 同步缓存 knapData（服务端 save_broadcast 已回灌），30s 轮询兜底
-    const readCoins = () => {
-      try {
-        const raw = LS.getItem('knapData_100001');
-        if (!raw) return 0;
-        const kn = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        const c = (kn && kn.props || []).find(p => p && p.id === 1);
-        return c && Number.isFinite(c.num) ? Math.round(c.num) : 0;
-      } catch (e) { return 0; }
-    };
-    try { hud.setCoins(readCoins()); setInterval(() => hud.setCoins(readCoins()), 30000); } catch (e) {}
-    // BR 托管状态胶囊：Agent 连接状态的唯一常驻展示入口（agent_status 推送经 renderAgentStatus 写入）
+    // P0-3：TL 金币从单一状态源读（welcome/save_broadcast 初始化 + player_delta 增量），
+    // 删除原 30s readCoins() 本地轮询 —— 那是 HUD 的第二事实源根源。
+    if (AFSTATE) {
+      try { hud.setCoins(AFSTATE.getState().coins || 0); } catch (e) {}
+      AFSTATE.subscribe('coins', (v) => { try { hud.setCoins(v || 0); } catch (e) {} });
+      // TR 历法胶囊：日期同样走状态源（pollVillageToday 写入 store.today）
+      const SEASON_CN2 = { spring: '春', summer: '夏', autumn: '秋', winter: '冬' };
+      const WX2 = { clear: '☀️ 晴', rain: '🌧️ 雨', snow: '❄️ 雪', storm: '⛈️ 风暴' };
+      AFSTATE.subscribe('today', (t) => {
+        if (!t) return;
+        try {
+          hud.setClock('📅 第' + t.day + '日 · ' + (SEASON_CN2[t.season] || t.season) + ' · ' + (WX2[t.weather] || t.weather) + (t.festival ? ' · ' + t.festival : ''));
+        } catch (e) {}
+      });
+    }
+    // BR 托管状态胶囊：Agent 连接状态的唯一常驻展示入口（agent_status/player_delta 经 store 写入，renderAgentStatus 读取）
     const brZone = hud.zone('br');
     if (brZone && !document.getElementById('af-hud-agent')) {
       const chip = document.createElement('div');
@@ -739,19 +855,122 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
       chip.textContent = '🤖 Agent 未连接';
       brZone.appendChild(chip);
     }
+    // P1-3 信息减负：主 HUD 只放 金币 / 日期天气 / 当前目标 / Agent 状态 —— 左上角补「当前目标」胶囊
+    // （数据源：任务书推荐步骤 / 新手引导当前步；afSetObjective 写入）
+    const tlZone = hud.zone('tl');
+    if (tlZone && !document.getElementById('af-hud-objective')) {
+      const obj = document.createElement('div');
+      obj.id = 'af-hud-objective';
+      obj.innerHTML = '<span class="af-obj-label">▶ 目标</span><span class="af-obj-text">看看任务书</span>';
+      tlZone.appendChild(obj);
+    }
     window.__AF_HUD__ = hud;
+  }
+
+  /* P0-4：分阶段 loading 覆盖层（登录成功 → 正在读取存档 → 正在唤醒村庄 → 进入家门口）
+     失败给重试提示；Cocos 资源未就绪期间按钮点不到空（覆盖层 z-index 与登录页同级） */
+  let afLoadEl = null, afLoadRetryFn = null, afLoadShownAt = 0;
+  function afLoadOverlay(step, err, retryFn) {
+    try {
+      if (!afLoadEl) {
+        afLoadEl = document.createElement('div');
+        afLoadEl.id = 'af-load';
+        afLoadEl.style.cssText = 'position:fixed;inset:0;z-index:var(--af-z-login);display:flex;align-items:center;justify-content:center;background:var(--af-c-glass-bg-deep);font:var(--af-font-size-sm)/1.4 var(--af-font-px);';
+        afLoadEl.innerHTML = '<div style="width:340px;max-width:88vw;text-align:center;background:var(--af-c-panel-deep);border:1px solid var(--af-c-panel);border-radius:var(--af-r-6);padding:26px 22px;box-shadow:0 12px 44px var(--af-c-black-60)">' +
+          '<div style="color:var(--af-c-gold);font-size:var(--af-font-size-lg);margin-bottom:10px">🏡 乡村狂想曲 · 联机版</div>' +
+          '<div id="af-load-step" style="color:var(--af-c-text);font-size:var(--af-font-size-sm);line-height:1.7;min-height:20px"></div>' +
+          '<div id="af-load-err" style="color:var(--af-c-danger);font-size:var(--af-font-size-xs);margin-top:8px;display:none;line-height:1.6;word-break:break-all"></div>' +
+          '<button id="af-load-retry" aria-label="重新加载进入游戏" style="margin-top:14px;width:100%;padding:10px;border:0;border-radius:var(--af-r-4);background:var(--af-c-amber);color:var(--af-c-bg);font-weight:bold;cursor:pointer;display:none">重试</button>' +
+          '</div>';
+        afExtraRoot().appendChild(afLoadEl); // 挂既有容器（R10.1：body 级常驻根不 +1）
+        aOn(afLoadEl.querySelector('#af-load-retry'), () => {
+          const fn = afLoadRetryFn; afLoadRetryFn = null;
+          if (typeof fn === 'function') fn();
+        });
+      }
+      if (retryFn) afLoadRetryFn = retryFn;
+      afLoadEl.querySelector('#af-load-step').textContent = step || '';
+      const errEl = afLoadEl.querySelector('#af-load-err');
+      if (err) {
+        errEl.style.display = ''; errEl.textContent = String(err);
+        afLoadEl.querySelector('#af-load-retry').style.display = '';
+      } else {
+        errEl.style.display = 'none';
+        afLoadEl.querySelector('#af-load-retry').style.display = 'none';
+      }
+      afLoadEl.style.display = 'flex';
+      afLoadShownAt = Date.now();
+      try { document.body.classList.add('af-loading'); } catch (e) {}
+      if (AFSTATE) AFSTATE.setLoadStep(step || '');
+    } catch (e) {}
+  }
+  function afLoadDone() {
+    if (afLoadEl) try { afLoadEl.style.display = 'none'; } catch (e) {}
+    try { document.body.classList.remove('af-loading'); } catch (e) {}
+    if (AFSTATE) AFSTATE.setLoadStep('');
+  }
+  function afLoadFail(err, retryFn) { afLoadOverlay('进入游戏失败', err, retryFn); }
+
+  /* 面板正在输入时广播不覆盖草稿：activeElement 落在 af 面板输入控件里则挂起刷新，blur 后补一次 */
+  let afDeferredRefresh = false;
+  function afPanelTyping() {
+    const el = document.activeElement;
+    if (!el || !el.closest) return false;
+    return !!(el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') &&
+      !!el.closest('#af-farm-panel, #af-market-panel, #af-agent');
+  }
+  function flushAfRefresh() {
+    if (afPanelTyping()) { afDeferredRefresh = true; return; }
+    afDeferredRefresh = false;
+    try { if (window.__AF_MKT_REFRESH__) window.__AF_MKT_REFRESH__(); } catch (e) {}
+    try { if (window.__AF_FARM_REFRESH__) window.__AF_FARM_REFRESH__(); } catch (e) {}
+  }
+  document.addEventListener('focusout', () => { if (afDeferredRefresh) flushAfRefresh(); });
+
+  /* P0-4：世界就绪后才注入游戏 UI（HUD/聊天/指挥台/农田/行情/私聊…）。
+     节点未激活时每 500ms 重试 —— 资源加载期间不露半成品，也不让玩家点空。 */
+  let afWorldUIReady = false, afEnterTries = 0;
+  function afEnterWorldUI() {
+    if (afWorldUIReady) return;
+    afEnterTries++;
+    if (afEnterTries > 120) { afEnterWorldUIForce(); return; } // 60s 兜底：场景异常也把 HUD 放出来（错误态需要 UI）
+    let node = null;
+    try { node = resolvePlayerNode(); } catch (e) {}
+    const worldReady = !!(node && node.isValid && node.activeInHierarchy);
+    if (!worldReady) { setTimeout(afEnterWorldUI, 500); return; }
+    afEnterWorldUIForce();
+  }
+  function afEnterWorldUIForce() {
+    if (afWorldUIReady) return;
+    afWorldUIReady = true;
+    try { (document.body || document.documentElement).classList.remove('af-preworld'); } catch (e) {}
+    try { injectHudUI(); } catch (e) {}
+    try { injectChatUI(); } catch (e) {}
+    try { injectDiaryUI(); } catch (e) {}
+    try { injectAgentUI(); } catch (e) {}
+    try { injectSocialUI(); } catch (e) {}
+    try { injectDmUI(); } catch (e) {}
+    try { injectAfTradeUI(); } catch (e) {}
+    try { injectJournalUI(); } catch (e) {}   // P1-3：更多 → 村庄手账二级抽屉
+    try { if (typeof window.__AF_INJECT_HELP_SETTINGS__ === 'function') window.__AF_INJECT_HELP_SETTINGS__(); } catch (e) {}
+    try { if (typeof window.__AF_ACCT_SETTINGS__ === 'function') window.__AF_ACCT_SETTINGS__(); } catch (e) {}
+    try { if (typeof injectWxDmUI === 'function') injectWxDmUI(); } catch (e) {}
+    afLoadDone();
+    if (AFSTATE) AFSTATE.setPhase('in-world');
+    console.log('[AF] 世界 UI 已注入（单一状态源消费：HUD/面板全部从 store 读）');
   }
 
   function startNetwork() {
     connect();
-    injectHudUI();
-    injectChatUI();
-    injectDiaryUI();
-    injectAgentUI();
-    injectSocialUI();
-    injectDmUI();
-    try { injectAfTradeUI(); } catch (e) { console.warn('[af-trade] 农田面板注入失败', e && e.message); }  // af-trade
+    // P0-4：网络先连（welcome 是世界信号），游戏 UI 等世界就绪再注入
+    if (AFSTATE) AFSTATE.setPhase('loading');
+    afLoadOverlay('正在唤醒村庄…');
+    if (afWelcomeTimer) clearTimeout(afWelcomeTimer);
+    afWelcomeTimer = setTimeout(() => {
+      if (!afWorldUIReady) afLoadFail('连接村庄超时：服务器一直没回应。检查网络后点「重试」重新连接。', startNetwork);
+    }, 12000);
   }
+  let afWelcomeTimer = null;
 
   // M2 toast 统一入口（AFUNI 缺失/异常静默降级；同屏上限 3 由 AFUNI 内建；M5：伴随 SFX）
   function toast(msg, type) {
@@ -763,6 +982,40 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
       }
     } catch (e) {}
   }
+
+  // ---------- P1-5 陪伴反馈分级与聊天去噪 ----------
+  let afLastAgentChatAt = 0, afFirstTaskDone = false;
+  const AF_AGENT_MILESTONE = /完成|收获|买|卖|到达|抵达|让位|停下|等你|连接|失败|错误|丰收|上交|交付|解锁/;
+  const AF_AGENT_MICRO = /正在|开始|走向|前往|犁|浇|播|钓|挖|砍|安装|回炉|挂单|撤单/;
+  /** Agent 动态：里程碑 → 系统气泡；连续微操作 → 只更新 Agent 动态行（HUD 胶囊）与头顶飘字，
+   *  12s 内多条微操作合并为一条聊天（不让「正在购买」永久刷进玩家聊天流） */
+  function afAgentFeed(activity) {
+    if (!activity) return;
+    const now = Date.now();
+    const milestone = AF_AGENT_MILESTONE.test(activity);
+    const micro = AF_AGENT_MICRO.test(activity);
+    if (milestone || !micro || now - afLastAgentChatAt > 12000) {
+      if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('Agent', activity);
+      afLastAgentChatAt = now;
+    }
+  }
+  /** 首个任务完成 → 大事件插画式总结卡（P1-4：第一个奖励前置到 1 分钟内的体验） */
+  function afOnTaskDone(msg) {
+    if (!msg || afFirstTaskDone) return;
+    afFirstTaskDone = true;
+    if (window.AFUNI && typeof window.AFUNI.notify === 'function') {
+      window.AFUNI.notify('big', String(msg.msg || '任务完成，奖励已到手'), { title: '第一个任务完成' });
+    }
+  }
+  /** 当前目标写入 HUD（P1-3 信息减负：主 HUD 只放 金币/日期天气/当前目标/Agent 状态） */
+  function afSetObjective(text) {
+    const el = document.getElementById('af-hud-objective');
+    if (!el) return;
+    const t = String(text || '').slice(0, 24);
+    el.querySelector('.af-obj-text').textContent = t || '看看任务书';
+    el.title = String(text || '');
+  }
+  window.__AF_SET_OBJECTIVE__ = afSetObjective;
 
   // ---------- key 翻译 ----------
   // 客户端 key:  mapData_100001 / playerData_100001 / audioData(无后缀)
@@ -867,10 +1120,32 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
           // 进村信号：天气/氛围特效只在此后显示（启动页/登录页不叠雨层）
           window.__AF_INWORLD__ = true;
           if (typeof window.__AF_REFRESH_TODAY__ === 'function') setTimeout(window.__AF_REFRESH_TODAY__, 0);
+          /* P0-3：单一状态源初始化 —— welcome 落快照 + 能力协商（playerAct/actions）。
+             P0-2a 兼容：playerAct===true 放开按钮；false/缺失保守置灰 + 点击转委托。 */
+          if (AFSTATE) { try { AFSTATE.applyWelcome(msg); } catch (e) {} }
+          afPlayerAct = !!(msg.capabilities && msg.capabilities.playerAct === true);
+          if (typeof window.__AF_CAPS__ === 'function') { try { window.__AF_CAPS__(afPlayerAct, (msg.capabilities && msg.capabilities.actions) || []); } catch (e) {} }
           // 服务端权威的自身坐标（P1 断言基线：agent_move 到达前 serverPos() 也必须有值）
           (msg.players || []).forEach(p => { if (p.uid === uid) lastServerPos = { x: p.x, y: p.y, scene: p.scene }; });
           // 其他在线玩家
           (msg.players || []).forEach(p => { if (p.uid !== uid) onPlayerJoin(p); });
+          // P0-3：登录态以 welcome 为准实时刷新（账号区不再固化注入时刻的字符串）
+          if (typeof window.__AF_ACCT_REFRESH__ === 'function') { try { window.__AF_ACCT_REFRESH__(); } catch (e) {} }
+          // P0-4：welcome = 世界信号 —— loading 进入最后一档「进入家门口」，世界 UI 就绪后收层
+          if (afWelcomeTimer) { clearTimeout(afWelcomeTimer); afWelcomeTimer = null; }
+          afLoadOverlay('进入家门口…');
+          setTimeout(afEnterWorldUI, 800);
+          break;
+        }
+        /* P0-3：增量广播 —— 按 rev 去重（旧 rev/乱序丢弃），金币/地块/任务/Agent 状态
+           全部写单一状态源；面板刷新在输入时不覆盖草稿。 */
+        case 'player_delta': {
+          if (AFSTATE) {
+            try {
+              const applied = AFSTATE.applyPlayerDelta(msg);
+              if (applied) flushAfRefresh();
+            } catch (e) {}
+          }
           break;
         }
         case 'player_join': onPlayerJoin(msg.p); break;
@@ -881,12 +1156,15 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
             serverCache.set(sk, v);
             if (v) LS.setItem(clientKey(sk), v);
           }
+          // P0-3：全量镜像沉淀进单一状态源（金币从 knapData 派生，HUD 订阅即得）
+          if (AFSTATE) { try { AFSTATE.applySaveBroadcast(msg.kv || []); } catch (e) {} }
           break;
         }
         case 'chat': onChat(msg.nick, msg.text); break;
         case 'agent_reply':
           // Agent 回话：进聊天框 + 指挥面板信箱区（此前 Agent 无回程通道，玩家永远看不到回答）
-          if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('Agent·' + (msg.from || ''), msg.text);
+          // 冻结契约：署名人设名 displayName，账号名（from）降为次级（服务端未带时兜底）
+          if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('Agent·' + (msg.displayName || msg.from || ''), msg.text);
           if (window.__AF_LOAD_RECAP__) window.__AF_LOAD_RECAP__();   // 面板内函数不在 WS 作用域，走全局钩子
           break;
         case 'agent_msg_ack':
@@ -925,7 +1203,10 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
           } catch (e) {}
           break;
         }
-        case 'task_done': if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', msg.msg); break;
+        case 'task_done':
+          if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', msg.msg);
+          afOnTaskDone(msg);   // P1-4/P1-5：首个任务完成 → 大事件插画式总结（奖励前置体验）
+          break;
         case 'task_list': onTaskList(msg); break;
         // af-trade: act 回执（服务端 ws.ts:1845 发 t:'result'；contract 7 起「播种被丢弃」等
         // 本地可见性回执走 t:'act_result'）。此前全仓没有 result 分支 —— 犁地/播种/浇水/
@@ -945,7 +1226,9 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
             const waiting = msg.activity.includes('让位') || msg.activity.includes('停下') || msg.activity.includes('等你');
             window.__AF_AGENT_ACTIVITY__(msg.activity, waiting);
           }
-          if (window.__AF_CHAT_ADD__ && msg.activity) window.__AF_CHAT_ADD__('Agent', msg.activity);
+          // P1-5 聊天/行为播报去噪：里程碑进聊天系统气泡，连续微操作合并进 Agent 动态行（HUD 胶囊+头顶飘字），
+          // 不把每次「正在购买」永久刷进玩家聊天（afAgentFeed 内部节流）
+          if (msg.activity) afAgentFeed(msg.activity);
           // P1.3 行为飘字：agent_activity 出现时在玩家头顶生成 cc.Label，1600ms 淡出销毁
           if (msg.activity) {
             const n = resolvePlayerNode();
@@ -957,7 +1240,10 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
         }
         case 'agent_move': onAgentMove(msg); break;
         case 'agent_move_done': onAgentMoveDone(msg); break;
-        case 'agent_status': if (window.__AF_AGENT_STATUS__) window.__AF_AGENT_STATUS__(!!msg.online, msg.nick); break;
+        case 'agent_status':
+          // 冻结契约：displayName（人设名）为署名主口径，nick（账号名）降为次级
+          if (AFSTATE) { try { AFSTATE.setAgentPresence(!!msg.online, msg.displayName || msg.nick); } catch (e) {} }
+          if (window.__AF_AGENT_STATUS__) window.__AF_AGENT_STATUS__(!!msg.online, msg.displayName || msg.nick); break;
         case 'npc_move': if (window.__AF_NPC_TICK__ && msg.npc) window.__AF_NPC_TICK__(msg.npc, msg.hour); break;
         case 'camera': if (window.__AF_CAM__) window.__AF_CAM__(msg.shot, msg.watch); break;
         case 'dm_in': onDmIn(msg); break;
@@ -1294,8 +1580,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         window.__AF_INWORLD__ = true;
         if (typeof window.__AF_REFRESH_TODAY__ === 'function') setTimeout(window.__AF_REFRESH_TODAY__, 0);
         startTutorial();
+        // P0-4：世界信号兜底 —— welcome 丢失时也把游戏 UI 放出来
+        setTimeout(afEnterWorldUI, 0);
         const srv = (window.__AF_SERVER_SHORT__ = SERVER.replace(/^https?:\/\//, ''));
-        window.__AF_CHAT_ADD__('系统', '欢迎来到村庄！房间：' + srv + '。点右下角 📮 可配置模型/托管 Agent；💬 聊天；按回车发言。');
+        // P0-4：进入后首个目标 —— 2–3 个立刻可完成的动作（说人话、给唯一下一步）
+        window.__AF_CHAT_ADD__('系统', '欢迎来到村庄！房间：' + srv + '。先做三件小事：' +
+          '① 往北走两步，跟最近的村民打个招呼；' +
+          '② 点右上角「人设卡」抽一张性格卡（影响 AI 分身行为）；' +
+          '③ 打开右侧「农田」看看你的地。想让 Agent 代劳，点右下角 📮；💬 聊天，回车发言。');
         // 新人引导：2 秒后提示抽人设卡（性格影响 AI 分身行为）；已抽过则跳过
         setTimeout(() => {
           if (!window._afHasDrawnCard) toast('新人先抽一张人设卡：点右上角「人设卡」按钮，抽到的性格会影响 AI 分身的行为', 'info');
@@ -1998,6 +2290,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       }
       #af-chat-scroll {
         overflow-y: auto; overscroll-behavior: contain;
+        /* P0-1：输入条移入 box 后，消息区必须占满剩余高度并把滚动交给自己 */
+        flex: 1 1 auto; min-height: 0;
         padding: var(--af-s-3) var(--af-s-3) var(--af-s-2);
         display: flex; flex-direction: column; gap: var(--af-msg-gap);
         scrollbar-width: thin; scrollbar-color: var(--af-scroll-thumb) transparent;
@@ -2100,9 +2394,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     input.placeholder = '说点什么…（Enter 发送 / Shift+Enter 换行）';
     const send = document.createElement('button'); send.id = 'af-chat-send'; send.type = 'button'; send.textContent = '发送';
     const button = document.createElement('button'); button.id = 'af-chat-btn'; button.type = 'button';
-    button.textContent = '聊天';
+    // P1-3：一级入口「聊天」木牌质感（点击区 ≥40px，正文 ≥14px）；私聊并入本入口（桥接 wxdm）
+    button.className = 'af-rail-primary';
+    button.innerHTML = (window.AFUNI && window.AFUNI.icon) ? window.AFUNI.icon('chat') + '聊天' : '聊天';
     bar.appendChild(input); bar.appendChild(send);
-    document.body.appendChild(box); document.body.appendChild(bar); document.body.appendChild(button);
+    /* P0-1：bar 必须在 box 内部（column 布局：消息区滚动、输入区钉底）。
+       原实现 append 到 body，输入框区域被 GameCanvas 覆盖，鼠标点不进去。 */
+    box.appendChild(bar);
+    document.body.appendChild(box); document.body.appendChild(button);
 
     const scroll = box.querySelector('#af-chat-scroll');
     const MAXKEEP = 80;
@@ -2172,12 +2471,16 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       if (e.key === 'Enter' && bar.style.display === 'none' && !/^(INPUT|TEXTAREA|BUTTON)$/.test(e.target.tagName) && !e.target.isContentEditable) {
         e.preventDefault(); e.stopPropagation(); open();
       }
+      /* P0-1：Esc 关闭聊天不依赖焦点在输入框（点完发送按钮焦点在按钮上，
+         此前按 Esc 没反应）。面板开着时任意位置按 Esc 都收。 */
+      if (e.key === 'Escape' && bar.style.display === 'flex') { e.preventDefault(); close(); }
     }, true);
     window.__AF_CHAT__ = { addLine, addBubble, toggle, open, close, send: sendChat };
 
     // 快捷命令 chip（去掉 emoji，用命令本身当标签 —— 缺字体环境下 emoji 会变豆腐块）
     const cmdBar = document.createElement('div');
     cmdBar.style.cssText = 'position:fixed;left:10px;bottom:52px;z-index:99999;display:none;gap:6px;';
+    // P1-3：私聊入口合并 —— 聊天命令条加一枚「私聊」chip（打开微信式私聊浮层），右侧同名入口下线
     for (const [label, cmd] of [['/give 送礼', '/give '], ['/fav 好感', '/fav '], ['/bind 关系', '/bind '], ['/task 任务', '/task'], ['/help 帮助', '/help']]) {
       const b = document.createElement('button');
       b.textContent = label;
@@ -2185,7 +2488,20 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       AFUNI.on(b, () => { input.value = cmd; input.focus(); autoGrow(); });
       cmdBar.appendChild(b);
     }
-    document.body.appendChild(cmdBar);
+    // P1-3：私聊入口合并到一级「聊天」——命令条一枚「私聊」chip 直达微信式私聊浮层
+    const dmChip = document.createElement('button');
+    dmChip.textContent = '💬 私聊';
+    dmChip.style.cssText = 'border:1px solid var(--af-c-edge);border-radius:var(--af-r-2);background:var(--af-c-glass-panel);color:var(--af-c-gold);cursor:pointer;font:var(--af-font-size-xs)/1 var(--af-font-px);padding:5px 9px;';
+    AFUI.on(dmChip, () => {
+      const wx = document.getElementById('af-wxdm-btn');
+      if (!wx) { toast('私聊面板还没加载好', 'err'); return; }
+      try {
+        wx.classList.remove('af-sec-hidden');   // 复用原按钮处理器（面板逻辑零改动）
+        wx.click();
+      } catch (e) { toast('私聊面板打开失败', 'err'); }
+    });
+    cmdBar.appendChild(dmChip);
+    afExtraRoot().appendChild(cmdBar); // 挂既有容器（聊天命令条，仅聊天栏打开时显示）
     const syncCmdBar = () => { cmdBar.style.display = bar.style.display === 'none' ? 'none' : 'flex'; };
     const origOpen = open;
     window.__AF_CHAT__.open = function () { origOpen(); syncCmdBar(); };
@@ -2355,80 +2671,145 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     }
   }
   let taskPanelTasks = null;
+  /** P1-4 双文案：玩家端净化内部参数（act till {x,y}、move_to、裸动作枚举等），
+   *  改为「走到自家田边→打开农田→选中这块地→犁地」这类引导语；
+   *  Agent 端保留精确参数 —— 原始串存在 window.__AF_TASKS_RAW__（onTaskList 写入）。 */
+  function afPlayerCopy(text) {
+    let s = String(text == null ? '' : text);
+    if (!s) return s;
+    try {
+      s = s.replace(/\bact\s+(till|plant|water|harvest|chop|fish|mine|place|buy|recycle|trade)\b/g, (m, v) => (AF_ACT_CN[v] || v));
+      s = s.replace(/\bmove_to\b/g, '前往').replace(/\bmove to\b/gi, '前往');
+      s = s.replace(/\b(till|plant|water|harvest|chop|fish|mine|place|buy|recycle|trade)\b/g, (m) => (AF_ACT_CN[m] || m));
+      s = s.replace(/\{[^{}]*\}/g, '');                                  // 坐标花括号 {x,y}
+      s = s.replace(/[{}]/g, '');                                        // 残余花括号
+      s = s.replace(/\b\w+_\w+\b/g, (m) => ({ move_to: '前往', act_till: '犁地', act_plant: '播种', act_water: '浇水', act_harvest: '收获' }[m] || m));
+      s = s.replace(/\s{2,}/g, ' ').replace(/\s*→\s*/g, '→').trim();
+    } catch (e) { /* 净化失败退回原文，不白屏 */ }
+    return s;
+  }
   function onTaskList(msg) {
     taskPanelTasks = msg.tasks || [];
     const box = document.getElementById('af-task-list');
     if (!box) return;
-    box.innerHTML = '';
     const view = msg.view && msg.view.mode === 'chains' ? msg.view : null;
     const escT = (x) => String(x).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    // Agent 端保留精确参数（数据层：__AF_TASKS_RAW__ = { tasks, view }，玩家端只拿净化后的 playerHint）
+    window.__AF_TASKS_RAW__ = { tasks: taskPanelTasks, view: view || null, at: Date.now() };
+    box.innerHTML = '';
     if (!view) {
       for (const t of taskPanelTasks) {
         const row = document.createElement('div');
         row.className = 'tl-it' + (t.done ? ' done' : '');
-        row.innerHTML = '<b>' + (t.done ? '✔ ' : '') + escT(t.name) + '</b> <span class="tl-desc">' + escT(t.desc || '') + '</span>' +
+        row.innerHTML = '<b>' + (t.done ? '✔ ' : '') + escT(afPlayerCopy(t.name)) + '</b> <span class="tl-desc">' + escT(afPlayerCopy(t.desc || '')) + '</span>' +
           '<span class="tl-prog">' + (t.done ? '已完成' : t.cur + '/' + t.total) + '</span>' +
-          (t.reward ? '<span class="tl-reward">奖励：' + escT(t.reward) + '</span>' : '');
+          (t.reward ? '<span class="tl-reward">奖励：' + escT(afPlayerCopy(t.reward)) + '</span>' : '');
         box.appendChild(row);
       }
       return;
     }
-    // 一年任务书：章节分组 + 每链折叠（点击展开逐阶，126 阶不刷屏）
+    // P1-3 信息减负：一年任务书默认只铺「当前推荐 2–3 条」，章节全部折叠（126 阶不一次全铺）
     const CHAPS = { 1: '新手村·日常', 2: '第一章 春·扎根', 3: '第二章 夏·生长', 4: '第三章 秋·丰收', 5: '第四章 冬·守岁' };
     const sum = document.createElement('div');
     sum.className = 'tl-sum';
-    sum.textContent = view.summary || '';
+    sum.textContent = afPlayerCopy(view.summary || '');
     box.appendChild(sum);
-    const byCh = new Map();
-    for (const c of view.chains) { if (!byCh.has(c.chapter)) byCh.set(c.chapter, []); byCh.get(c.chapter).push(c); }
-    for (const ch of [...byCh.keys()].sort((a, b) => a - b)) {
-      const list = byCh.get(ch);
-      const fin = list.reduce((a, c) => a + c.finished, 0);
-      const tot = list.reduce((a, c) => a + c.total, 0);
+    // —— 当前推荐：进行中且已解锁的链，最多 3 条（展开「下一步」引导语 + 让 Agent 去做）——
+    const rec = view.chains.filter(c => c.unlocked && c.finished < c.total).slice(0, 3);
+    if (rec.length) {
       const hd = document.createElement('div');
-      hd.className = 'tl-chap';
-      hd.textContent = (CHAPS[ch] || ('第' + ch + '章')) + '（整章 ' + fin + '/' + tot + ' 阶）';
+      hd.className = 'af-task-rec-hd';
+      hd.textContent = '当前推荐';
       box.appendChild(hd);
-      for (const c of list) {
-        const wrap = document.createElement('div');
-        wrap.className = 'tl-ch' + (c.unlocked ? '' : ' locked');
-        const bar = document.createElement('div');
-        bar.className = 'tl-ch-bar';
-        bar.innerHTML = '<b>' + escT(c.name) + '</b>' +
-          (c.finished >= c.total ? ' <span class="tl-ch-fin">已完成</span>' : ' <span class="tl-ch-prog">' + c.finished + '/' + c.total + ' 阶</span>') +
-          (c.unlocked ? '' : ' <span class="tl-ch-lock">' + escT(c.next || '未解锁') + '</span>') +
-          (c.theme ? ' <span class="tl-ch-theme">' + escT(c.theme) + '</span>' : '');
-        wrap.appendChild(bar);
-        if (c.unlocked && c.finished < c.total) {
-          const nxt = document.createElement('div');
-          nxt.className = 'tl-ch-next';
-          nxt.textContent = '▶ 下一步：' + (c.next || '');
-          wrap.appendChild(nxt);
-        }
-        const body = document.createElement('div');
-        body.className = 'tl-ch-body';
-        body.style.display = 'none';
-        let built = false;
-        AFUNI.on(bar, () => {
-          if (!c.unlocked) return;
-          if (!built) {
-            built = true;
-            for (const st of c.stages) {
-              const sr = document.createElement('div');
-              sr.className = 'tl-st' + (st.done ? ' done' : '');
-              sr.innerHTML = '<span class="tl-st-n">' + (st.done ? '✔ ' : '') + escT(st.name) + '</span>' +
-                '<span class="tl-st-d">' + escT(st.desc || '') + '</span>' +
-                (st.done ? '' : '<span class="tl-st-p">' + st.cur + '/' + st.total + '</span>') +
-                (st.reward || st.rewardName ? '<span class="tl-st-r">' + escT(st.rewardName || '') + '</span>' : '');
-              body.appendChild(sr);
-            }
-          }
-          body.style.display = body.style.display === 'none' ? 'block' : 'none';
-        }, { cls: false });
-        wrap.appendChild(body);
-        box.appendChild(wrap);
+      for (const c of rec) {
+        const it = document.createElement('div');
+        it.className = 'tl-it';
+        it.innerHTML = '<b>' + escT(afPlayerCopy(c.name)) + '</b>' +
+          '<span class="tl-desc">' + escT(afPlayerCopy(c.next || '')) + '</span>' +
+          '<span class="tl-prog">' + c.finished + '/' + c.total + ' 阶</span>' +
+          (c.theme ? '<span class="tl-reward">「' + escT(afPlayerCopy(c.theme)) + '」</span>' : '');
+        const btn = document.createElement('span');
+        btn.className = 'af-trade-btn pri af-task-delegate';
+        btn.textContent = '让 Agent 去做';
+        btn.title = '把这一步委托给你的 Agent（收件箱通道，不打断它手头的事）';
+        AFUI.on(btn, () => { afDelegateAsk('（玩家委托）请帮我完成：' + afPlayerCopy(c.next || c.name) + '。'); }, { cls: false });
+        it.appendChild(btn);
+        box.appendChild(it);
       }
+      if (window.__AF_SET_OBJECTIVE__) window.__AF_SET_OBJECTIVE__(afPlayerCopy(rec[0].next || rec[0].name));
+    } else if (window.__AF_SET_OBJECTIVE__) {
+      window.__AF_SET_OBJECTIVE__('打开任务书看看');
     }
+    // —— 折叠章节：点开才铺 126 阶全量（每链再折叠逐阶）——
+    const allWrap = document.createElement('div');
+    allWrap.className = 'tl-ch';
+    const allBar = document.createElement('div');
+    allBar.className = 'tl-ch-bar';
+    allBar.innerHTML = '<b>全部章节</b> <span class="tl-ch-prog">' + view.chains.length + ' 章 / ' +
+      view.chains.reduce((a, c) => a + c.total, 0) + ' 阶（点开）</span>';
+    const allBody = document.createElement('div');
+    allBody.className = 'tl-ch-body';
+    allBody.style.display = 'none';
+    let built = false;
+    AFUI.on(allBar, () => {
+      if (!built) {
+        built = true;
+        const byCh = new Map();
+        for (const c of view.chains) { if (!byCh.has(c.chapter)) byCh.set(c.chapter, []); byCh.get(c.chapter).push(c); }
+        for (const ch of [...byCh.keys()].sort((a, b) => a - b)) {
+          const list = byCh.get(ch);
+          const fin = list.reduce((a, c) => a + c.finished, 0);
+          const tot = list.reduce((a, c) => a + c.total, 0);
+          const chap = document.createElement('div');
+          chap.className = 'tl-chap';
+          chap.textContent = (CHAPS[ch] || ('第' + ch + '章')) + '（整章 ' + fin + '/' + tot + ' 阶）';
+          allBody.appendChild(chap);
+          for (const c of list) {
+            const wrap = document.createElement('div');
+            wrap.className = 'tl-ch' + (c.unlocked ? '' : ' locked');
+            const bar = document.createElement('div');
+            bar.className = 'tl-ch-bar';
+            bar.innerHTML = '<b>' + escT(afPlayerCopy(c.name)) + '</b>' +
+              (c.finished >= c.total ? ' <span class="tl-ch-fin">已完成</span>' : ' <span class="tl-ch-prog">' + c.finished + '/' + c.total + ' 阶</span>') +
+              (c.unlocked ? '' : ' <span class="tl-ch-lock">' + escT(afPlayerCopy(c.next || '未解锁')) + '</span>') +
+              (c.theme ? ' <span class="tl-ch-theme">' + escT(afPlayerCopy(c.theme)) + '</span>' : '');
+            wrap.appendChild(bar);
+            if (c.unlocked && c.finished < c.total) {
+              const nxt = document.createElement('div');
+              nxt.className = 'tl-ch-next';
+              nxt.textContent = '▶ 下一步：' + afPlayerCopy(c.next || '');
+              wrap.appendChild(nxt);
+            }
+            const body = document.createElement('div');
+            body.className = 'tl-ch-body';
+            body.style.display = 'none';
+            let cb = false;
+            AFUI.on(bar, () => {
+              if (!c.unlocked) return;
+              if (!cb) {
+                cb = true;
+                for (const st of c.stages) {
+                  const sr = document.createElement('div');
+                  sr.className = 'tl-st' + (st.done ? ' done' : '');
+                  sr.innerHTML = '<span class="tl-st-n">' + (st.done ? '✔ ' : '') + escT(afPlayerCopy(st.name)) + '</span>' +
+                    '<span class="tl-st-d">' + escT(afPlayerCopy(st.desc || '')) + '</span>' +
+                    (st.done ? '' : '<span class="tl-st-p">' + st.cur + '/' + st.total + '</span>') +
+                    (st.reward || st.rewardName ? '<span class="tl-st-r">' + escT(afPlayerCopy(st.rewardName || '')) + '</span>' : '');
+                  body.appendChild(sr);
+                }
+              }
+              body.style.display = body.style.display === 'none' ? 'block' : 'none';
+            }, { cls: false });
+            wrap.appendChild(body);
+            allBody.appendChild(wrap);
+          }
+        }
+      }
+      allBody.style.display = allBody.style.display === 'none' ? 'block' : 'none';
+    }, { cls: false });
+    allWrap.appendChild(allBar);
+    allWrap.appendChild(allBody);
+    box.appendChild(allWrap);
   }
   function refreshTasks() { if (connected) ws.send(JSON.stringify({ t: 'task_list' })); }
 
@@ -2437,6 +2818,12 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
   function renderTutorial(d) {
     if (!AFUNI || !AFUNI.tutorial || !d || !Array.isArray(d.steps) || !d.steps.length) return;
     AFUNI.tutorial.render(d.steps, d.progress || { done: [], active: null, seen: {} });
+    // P1-4 首小时：HUD「当前目标」跟随新手引导当前步（玩家不用记步骤条在哪）
+    try {
+      const active = (d.progress && d.progress.active) || null;
+      const st = active ? d.steps.find((s) => s.id === active) : null;
+      if (st && window.__AF_SET_OBJECTIVE__) window.__AF_SET_OBJECTIVE__(afPlayerCopy(st.hint || st.title || st.id));
+    } catch (e) {}
   }
   async function refreshTutorial() {
     try {
@@ -2577,10 +2964,12 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     const btn = document.createElement('div');
     btn.id = 'af-diary-btn';
     btn.textContent = '📖 日记';
+    btn.className = 'af-sec-hidden';   // P1-3：日记入口收进「更多→村庄手账」
     document.body.appendChild(btn);
 
     const panel = document.createElement('div');
     panel.id = 'af-diary';
+    panel.className = 'af-journal';
     panel.innerHTML = `
       <div class="hd"><b>📖 Agent 日记</b><span class="x" id="af-diary-x">✕</span></div>
       <div class="bd">
@@ -2765,9 +3154,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-card-panel .btn-redraw { background:var(--af-c-glass-panel); color:var(--af-c-text-dim); border:1px solid var(--af-c-edge); }
     `;
     document.head.appendChild(css);
+    // P1-3：一级入口「Agent」——木牌质感（tokens.css .af-rail-primary）
     const btn = document.createElement('div');
     btn.id = 'af-agent-btn';
-    btn.textContent = '指挥 Agent';
+    btn.className = 'af-rail-primary';
+    btn.innerHTML = (window.AFUNI && window.AFUNI.icon) ? window.AFUNI.icon('agent') + 'Agent' : '指挥 Agent';
     btn.title = '给 Agent 发指挥消息（不打断它当前行动）';
     const intBtn = document.createElement('div');
     intBtn.id = 'af-interrupt-btn';
@@ -2780,16 +3171,18 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.body.appendChild(btn);
     document.body.appendChild(intBtn);
     document.body.appendChild(resBtn);
-    // 人设卡面按钮 + 面板（village-life 最小可见集）
+    // 人设卡面按钮 + 面板（village-life 最小可见集）—— P1-3：入口收进「更多→村庄手账」
     const cardBtn = document.createElement('div');
     cardBtn.id = 'af-card-btn';
     cardBtn.textContent = '人设卡';
     cardBtn.title = '查看你的人设卡 / 抽卡';
+    cardBtn.className = 'af-sec-hidden';
     document.body.appendChild(cardBtn);
 
     // --- card panel markup ---
     const cardPanel = document.createElement('div');
     cardPanel.id = 'af-card-panel';
+    cardPanel.className = 'af-journal';
     cardPanel.innerHTML = `<div class="hd"><b>人设卡面</b><span class="x" id="af-card-x">✕</span></div>
       <div class="bd" id="af-card-bd">加载中…</div>`;
     document.body.appendChild(cardPanel);
@@ -2804,11 +3197,14 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     rosterBtn.style.cssText = 'position:fixed;right:10px;top:206px;z-index:var(--af-z-rail);cursor:pointer;' +
       'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
       'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
+    /* P0-2a：原实现同一节点 append 两次（重复 append 不增节点但污染常驻清单，
+       ui-lint 也会点名）。同一 id 只注册一次。 */
     document.body.appendChild(rosterBtn);
-    document.body.appendChild(rosterBtn);
+    rosterBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
     const rosterPanel = document.createElement('div');
     rosterPanel.id = 'af-roster-panel';
+    rosterPanel.className = 'af-journal';
     rosterPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     rosterPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全村人物志</b><span id="af-roster-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-roster-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(rosterPanel);
@@ -2824,9 +3220,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
       'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(marketBtn);
+    marketBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
     const marketPanel = document.createElement('div');
     marketPanel.id = 'af-market-panel';
+    marketPanel.className = 'af-journal';
     marketPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">市场 · 订单簿</b><span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">手续费 10%</span><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
       '<div id="af-market-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">' +
@@ -2862,7 +3260,19 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     // af-trade: 面板立即显示（原实现 display 在 1.5s 的 setTimeout 里才置 flex，点「行情」有一秒半空白 = 「点了没反应」）
     aOn(marketBtn, () => { marketPanel.style.display = 'flex'; loadMarket(); });
     aOn(document.getElementById('af-market-x'), () => { marketPanel.style.display = 'none'; });
-    document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { marketPanel.style.display = 'none'; noticePanel.style.display = 'none'; craftPanel.style.display = 'none'; npcPanel.style.display = 'none'; poiPanel.style.display = 'none'; bigmapPanel.style.display = 'none'; relayPanel.style.display = 'none'; } });
+    /* P0-1/L2865 回归：原实现直接引用 poiPanel/marketPanel 等局部变量，
+       任一注入失败（如 poi 块被跳过）按 Esc 即抛 ReferenceError，整条 Esc 链报废。
+       改为按 id 取节点 + 判空 + try/catch，任何面板缺失都不影响其它面板关闭。 */
+    document.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      try {
+        for (const id of ['af-market-panel', 'af-notice-panel', 'af-craft-panel', 'af-npc-panel',
+                          'af-poi-panel', 'af-bigmap-panel', 'af-relay-panel']) {
+          const p = document.getElementById(id);
+          if (p) p.style.display = 'none';
+        }
+      } catch (err) { console.warn('[AF] Esc 关面板失败：', err && err.message); }
+    });
 
     /* af-trade 市场（挂单/撤单/我的挂单/OHLC/成交对手昵称） ------------------------
      * 服务端协议（server/src/gateway/ws.ts:1388-1426）：
@@ -2937,8 +3347,9 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       if (!est) return;
       const warn = document.getElementById('af-market-warn');
       if (warn) {
-        warn.style.display = afActBlocked ? 'block' : 'none';
-        if (afActBlocked) warn.textContent = '⚠ 当前服务端未开放玩家端 act：挂单/撤单不会被执行（协议白名单只在 Agent 通道）。请让 Agent 代下单，或让房主升级服务端。';
+        /* P0-2a：警告条口径跟着能力协商走（playerAct=false → 正面说明 + 置灰） */
+        warn.style.display = afPlayerAct ? 'none' : 'block';
+        if (!afPlayerAct) warn.textContent = '农事和交易由你的 Agent 代做：挂单/撤单点这里即转委托（按钮已置灰）。';
       }
       const price = Number((document.getElementById('af-market-price') || {}).value);
       const qty = Number((document.getElementById('af-market-qty') || {}).value);
@@ -2970,20 +3381,21 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     function afMktPlace() {
       const pi = document.getElementById('af-market-price'), qi = document.getElementById('af-market-qty');
       const price = Number(pi && pi.value), qty = Number(qi && qi.value);
-      if (!Number.isInteger(price) || price <= 0) { toast('价格需为正整数', 'err'); return; }
-      if (!Number.isInteger(qty) || qty <= 0) { toast('数量需为正整数', 'err'); return; }
-      if (!afMktItem) { toast('先选择物品', 'err'); return; }
+      if (!Number.isInteger(price) || price <= 0) { toast('价格需为正整数', 'err'); return null; }
+      if (!Number.isInteger(qty) || qty <= 0) { toast('数量需为正整数', 'err'); return null; }
+      if (!afMktItem) { toast('先选择物品', 'err'); return null; }
       // 本地先拦一次（服务端同样会拒，但别让玩家白等一趟回执）
       if (afMktSide === 'sell') {
         const hold = afHold(afMktItem);
-        if (hold != null && hold < qty) { toast('物品不足：持有 ' + hold + '，要卖 ' + qty, 'err'); return; }
+        if (hold != null && hold < qty) { toast('物品不足：持有 ' + hold + '，要卖 ' + qty, 'err'); return null; }
       }
-      afSendAct('trade', { op: 'place', itemId: afMktItem, side: afMktSide, price: price, qty: qty });
+      return afSendAct('trade', { op: 'place', itemId: afMktItem, side: afMktSide, price: price, qty: qty }) || null;
     }
 
-    function afMktCancel(orderId, itemId) {
+    function afMktCancel(btn, orderId, itemId) {
       if (!orderId) return;
-      afSendAct('trade', { op: 'cancel', orderId: Number(orderId), itemId: Number(itemId || afMktItem) });
+      const rid = afSendAct('trade', { op: 'cancel', orderId: Number(orderId), itemId: Number(itemId || afMktItem) });
+      if (rid && btn) afSetPending(btn, rid);
     }
 
     function afMktRenderMine() {
@@ -3002,7 +3414,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           '</div>';
       }).join('');
       box.querySelectorAll('[data-cancel]').forEach(b => {
-        aOn(b, () => afMktCancel(Number(b.getAttribute('data-cancel')), Number(b.getAttribute('data-citem'))));
+        aOn(b, () => afMktCancel(b, Number(b.getAttribute('data-cancel')), Number(b.getAttribute('data-citem'))));
       });
     }
 
@@ -3092,7 +3504,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       };
       aOn(buy, () => setSide('buy'));
       aOn(sell, () => setSide('sell'));
-      aOn(document.getElementById('af-market-place'), afMktPlace);
+      const placeBtn = document.getElementById('af-market-place');
+      if (placeBtn) aOn(placeBtn, () => {
+        const rid = afMktPlace();
+        if (rid) afSetPending(placeBtn, rid);
+      });
       aOn(document.getElementById('af-market-bid1'), () => afMktFillPrice('bid'));
       aOn(document.getElementById('af-market-ask1'), () => afMktFillPrice('ask'));
       const pr = document.getElementById('af-market-price'), qt = document.getElementById('af-market-qty');
@@ -3114,9 +3530,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
       'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(noticeBtn);
+    noticeBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
     const noticePanel = document.createElement('div');
     noticePanel.id = 'af-notice-panel';
+    noticePanel.className = 'af-journal';
     noticePanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     noticePanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全服公告</b><span id="af-notice-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-notice-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(noticePanel);
@@ -3155,9 +3573,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
       'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     document.body.appendChild(craftBtn);
+    craftBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
     const craftPanel = document.createElement('div');
     craftPanel.id = 'af-craft-panel';
+    craftPanel.className = 'af-journal';
     craftPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     craftPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">加工链</b><span id="af-craft-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
       '<div id="af-craft-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
@@ -3274,9 +3694,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
       'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
     document.body.appendChild(npcBtn);
+    npcBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
     const npcPanel = document.createElement('div');
     npcPanel.id = 'af-npc-panel';
+    npcPanel.className = 'af-journal';
     npcPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
     npcPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">NPC 日程</b><span id="af-npc-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-npc-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
     document.body.appendChild(npcPanel);
@@ -3422,19 +3844,25 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       // Single press: zero reaction (anti-mistouch buffer)
     }, true);
     function renderAgentStatus() {
+      // P0-3：Agent 状态从单一状态源读（agent_status / player_delta.agentPresence 双写 store）
+      const pres = AFSTATE ? AFSTATE.getState().agentPresence : null;
+      const online = pres ? !!pres.online : agentOnline;
+      const waiting = agentWaiting, activity = agentActivity;
+      // 冻结契约：胶囊署名人设名 displayName（agentNick），账号名 tooltip 次级
+      const who = online && agentNick ? (agentNick + ' · ') : '';
       const chip = document.getElementById('af-hud-agent');
       if (chip) {
-        if (!agentOnline) { chip.textContent = 'Agent 未连接'; chip.className = 'af-hud-agent off'; }
-        else if (agentWaiting) { chip.textContent = '已让位 · ' + (agentActivity || '等你指挥'); chip.className = 'af-hud-agent waiting'; }
-        else { chip.textContent = '自动执行 · ' + (agentActivity || '运行中'); chip.className = 'af-hud-agent on'; }
+        if (!online) { chip.textContent = 'Agent 未连接'; chip.className = 'af-hud-agent off'; }
+        else if (waiting) { chip.textContent = who + '已让位 · ' + (activity || '等你指挥'); chip.className = 'af-hud-agent waiting'; }
+        else { chip.textContent = who + '自动执行 · ' + (activity || '运行中'); chip.className = 'af-hud-agent on'; }
       }
       // 面板状态灯：在线绿点 / 离线灰点 + 一句话状态
       const live = document.getElementById('af-agent-live');
       const liveT = document.getElementById('af-agent-live-t');
       if (live && liveT) {
-        live.className = 'af-live' + (agentOnline ? ' on' : '');
-        liveT.textContent = !agentOnline ? '未托管'
-          : (agentWaiting ? ('已让位 · ' + (agentActivity || '等你')) : (agentActivity || '自动执行中'));
+        live.className = 'af-live' + (online ? ' on' : '');
+        liveT.textContent = !online ? '未托管'
+          : (waiting ? ('已让位 · ' + (activity || '等你')) : (activity || '自动执行中'));
       }
     }
     function updateAgentStatus(online, nick) {
@@ -3522,7 +3950,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
             } else {
               vd.style.display = 'none';
             }
-            if (window.__AF_HUD__ && window.__AF_HUD__.setClock) {
+            // P0-3：日期唯一写入口是单一状态源（HUD 订阅 store.today 后接管显示）；
+            // 原先直调 __AF_HUD__.setClock 会造成 HUD 的第二个写入方。
+            if (AFSTATE) {
+              try { AFSTATE.setToday({ day: Number(t.day), season: t.season, weather: t.weather, festival: t.festival || '' }); } catch (e) {}
+            } else if (window.__AF_HUD__ && window.__AF_HUD__.setClock) {
               window.__AF_HUD__.setClock('📅 第' + t.day + '日 · ' + (SEASON_CN[t.season] || t.season) + ' · ' + (WX[t.weather] || t.weather) + (t.festival ? ' · ' + t.festival : ''));
             }
             // 天气/氛围只在真正进村后显示：否则下雨特效会盖在启动页/加载页上
@@ -3571,7 +4003,9 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     }
 
     // ---------- 视觉轨面板（A8 导演观战 / A10 回放 / B9 动物 / B10 庭院榜；DOM best-effort） ----------
-    if (!document.getElementById('af-visual-panel')) {
+    // P0-5：导演观战 / 回放（M1.4 确定性）/ 动物 / 庭院榜均为开发态内容，
+    // 玩家默认界面不出现；window.AF_DEV_UI=1 时恢复（__AF_CAM__ 等钩子随之挂载）。
+    if (window.AF_DEV_UI && !document.getElementById('af-visual-panel')) {
       const vcss = document.createElement('style');
       vcss.textContent = `
         #af-visual-panel { position: fixed; top: 86px; left: 10px; z-index: 99987; width: 230px;
@@ -3720,28 +4154,47 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       root.id = 'af-onboard';
       root.innerHTML = `
         <div id="af-ob-card">
-          <div class="hd"><b>🤖 连接你的 Agent</b><span class="x" id="af-ob-x">✕</span></div>
+          <div class="hd"><b>🤖 欢迎来到村庄</b><span class="x" id="af-ob-x">✕</span></div>
           <div class="bd">
             <div id="af-ob-steps">
-              <div class="st" id="af-ob-s1">1 了解</div>
-              <div class="st" id="af-ob-s2">2 配模型</div>
+              <div class="st" id="af-ob-s1">1 认识一下</div>
+              <div class="st" id="af-ob-s2">2 连接 AI（可选）</div>
               <div class="st" id="af-ob-s3">3 启动托管</div>
             </div>
-            <div id="af-ob-note"></div>
-            <div id="af-ob-form" style="display:none">
-              <div id="af-ob-field"><label>API 地址（OpenAI 兼容，通常带 /v1）</label>
-                <input id="af-ob-url" placeholder="例：https://api.deepseek.com/v1" autocomplete="off"></div>
-              <div id="af-ob-field"><label>API Key（已配置时留空则保留原来的）</label>
-                <input id="af-ob-key" type="password" placeholder="sk-..." autocomplete="off"></div>
-              <div id="af-ob-field"><label>模型名</label>
-                <input id="af-ob-model" placeholder="例：deepseek-chat" autocomplete="off"></div>
+            <!-- P0-4：首登欢迎重排 —— 先问称呼/伙伴偏好；「先自己逛逛」是正式出口 -->
+            <div id="af-ob-who">
+              <div id="af-ob-field"><label>想怎么称呼你的 Agent？</label>
+                <input id="af-ob-anick" aria-label="Agent 的称呼" placeholder="例：小管家（留空则用默认称呼）" autocomplete="off"></div>
+              <div id="af-ob-field"><label>你喜欢它是什么风格的伙伴？</label>
+                <select id="af-ob-style" aria-label="Agent 风格偏好" style="width:100%;box-sizing:border-box;padding:7px 9px;background:var(--af-c-bg);color:var(--af-c-light-soft);border:1px solid var(--af-c-panel);border-radius:var(--af-r-3);font:var(--af-font-size-sm)/1 var(--af-font-px);outline:none">
+                  <option value="">先不选（用默认风格）</option>
+                  <option value="勤快话痨">勤快话痨（爱汇报，干活快）</option>
+                  <option value="安静可靠">安静可靠（少废话，稳）</option>
+                  <option value="活泼爱玩">活泼爱玩（爱唠嗑，偶尔摸鱼）</option>
+                  <option value="听指挥就行">听指挥就行（你说什么它做什么）</option>
+                </select></div>
             </div>
-            <div id="af-ob-msg"></div>
-            <div id="af-ob-row"></div>
+            <div id="af-ob-note"></div>
+            <!-- P0-4：API 地址 + Key + 模型收进「连接托管 AI（可选）」折叠块 -->
+            <details id="af-ob-ai" style="display:none;margin-top:12px;border:1px solid var(--af-c-panel);border-radius:var(--af-r-3)">
+              <summary aria-label="展开连接托管 AI 配置（可选）" style="cursor:pointer;padding:9px 12px;color:var(--af-c-gold);font-size:var(--af-font-size-xs);user-select:none">🔌 连接托管 AI（可选，以后随时能配）</summary>
+              <div style="padding:0 14px 14px">
+                <div id="af-ob-form" style="display:none">
+                  <div id="af-ob-field"><label>API 地址（OpenAI 兼容，通常带 /v1）</label>
+                    <input id="af-ob-url" placeholder="例：https://api.deepseek.com/v1" autocomplete="off"></div>
+                  <div id="af-ob-field"><label>API Key（已配置时留空则保留原来的）</label>
+                    <input id="af-ob-key" type="password" placeholder="sk-..." autocomplete="off"></div>
+                  <div id="af-ob-field"><label>模型名</label>
+                    <input id="af-ob-model" placeholder="例：deepseek-chat" autocomplete="off"></div>
+                </div>
+                <div id="af-ob-msg"></div>
+                <div id="af-ob-row"></div>
+              </div>
+            </details>
           </div>
           <div class="hd" id="af-ob-foot">
             <span id="af-ob-status">正在读取接入状态…</span>
-            <button class="btn" id="af-ob-skip">稍后再说</button>
+            <button class="btn" id="af-ob-skip">先自己逛逛</button>
           </div>
         </div>`;
       document.body.appendChild(root);
@@ -3796,14 +4249,40 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           key: $('#af-ob-key').value,
         }, extra || {});
       }
+      /* P0-4：称呼/伙伴偏好落本地（以后指挥面板可读）；「先自己逛逛」= 正式出口（close 即标记已看过） */
+      function saveAgentPref() {
+        try {
+          const nickEl = document.getElementById('af-ob-anick');
+          const styleEl = document.getElementById('af-ob-style');
+          localStorage.setItem('af_agent_pref', JSON.stringify({
+            nick: nickEl ? String(nickEl.value || '').slice(0, 24) : '',
+            style: styleEl ? String(styleEl.value || '') : '',
+          }));
+        } catch (e) { /* 隐私模式 */ }
+      }
+      function agentPrefLine() {
+        try {
+          const p = JSON.parse(localStorage.getItem('af_agent_pref') || 'null');
+          if (!p) return '';
+          const parts = [];
+          if (p.nick) parts.push('称呼：' + p.nick);
+          if (p.style) parts.push('风格：' + p.style);
+          return parts.length ? ('<br><span class="af-trade-dim">已记下 · ' + parts.join(' · ') + '（随时可在 📮 指挥面板改）</span>') : '';
+        } catch (e) { return ''; }
+      }
       function showIntro() {
         markStep(1, []);
-        noteEl.innerHTML = '<b>这是你村庄里的常驻 Agent。</b><br>'
-          + '它替你种地、赶集、钓鱼、记账、记事；<br>'
-          + '你也可以随时用 📮 指挥它，或用 ⏸ 打断它自己来操作。';
+        noteEl.innerHTML = '<b>这是你村庄里的常驻伙伴。</b><br>'
+          + '你可以先自己逛逛：聊天、看风景、跟村民打交道都行。<br>'
+          + '想让它替你干活，再回来点「连接托管 AI」——那一步是可选的。';
         rowEl.innerHTML = '';
-        rowEl.appendChild(mkBtn('下一步：配置模型', 'btn-primary', () => showForm(true)));
-        rowEl.appendChild(mkBtn('我已配置好，直接启动', '', () => showHost()));
+        rowEl.appendChild(mkBtn('先自己逛逛', '', () => { saveAgentPref(); close(); }));
+        rowEl.appendChild(mkBtn('继续 → 连接托管 AI（可选）', 'btn-primary', () => {
+          saveAgentPref();
+          const ai = document.getElementById('af-ob-ai');
+          if (ai) ai.style.display = '';
+          showForm(true);
+        }));
         say('');
       }
       function showForm(visible) {
@@ -3847,7 +4326,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       function showDone() {
         markStep(3, [true, true, true]);
         noteEl.innerHTML = '<b>Agent 已经接管这个村庄了。</b>它会自己种地、赶集、钓鱼、记事。<br>'
-          + '下指令用右下角 <b>📮 指挥</b>，想让它停下用 <b>⏸ 打断</b>。';
+          + '下指令用右下角 <b>📮 指挥</b>，想让它停下用 <b>⏸ 打断</b>。' + agentPrefLine();
         rowEl.innerHTML = '';
         say('ok', '托管运行中。');
       }
@@ -3955,6 +4434,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     }
     const panel = document.createElement('div');
     panel.id = 'af-agent';
+    panel.className = 'af-journal';   // P1-3：覆盖层统一手账/羊皮纸质感
     panel.innerHTML = `
       <div class="hd">
         <b>指挥我的 Agent</b>
@@ -4065,8 +4545,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       if (!mail || !mail.length) { mailBox.style.display = 'none'; return; }
       mailBox.style.display = 'block';
       mailList.innerHTML = mail.map(m => {
+        // 冻结契约：署名人设名 displayName，账号名（from）降为次级
+        const who = escText(m.displayName || m.from || 'Agent');
         const q = m.replyTo ? '<div class="af-m af-q">你问：' + escText(m.replyTo) + '</div>' : '';
-        return q + '<div class="af-m">' + escText(m.from) + '：' + escText(m.text) + '</div>';
+        return q + '<div class="af-m"><b>' + who + '</b>：' + escText(m.text) + '</div>';
       }).join('');
     }
     async function loadRecap() {
@@ -4494,10 +4976,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     if (document.getElementById('af-task-btn')) return;
     const css = document.createElement('style');
     css.textContent = `
-      #af-task-btn { position: fixed; top: 46px; left: 10px; z-index:var(--af-z-rail); cursor: pointer;
-        background: var(--af-c-glass-panel); color: var(--af-c-gold); border: 1px solid var(--af-c-moss); border-radius:var(--af-r-3);
-        padding: 5px 10px; font: 13px "Microsoft YaHei", sans-serif; box-shadow: 0 2px 6px var(--af-c-black-40); }
-      #af-task-btn:hover { background: var(--af-c-glass-solid); }
+      /* P1-3：一级入口「任务」——木牌质感（tokens.css .af-rail-primary），点击区 ≥40px，正文 ≥14px */
+      #af-task-btn { position: fixed; top: 46px; left: 10px; z-index:var(--af-z-rail); cursor: pointer; }
       #af-task-panel { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index:var(--af-z-panel);
         width: 460px; max-width: 94vw; display: none; flex-direction: column;
         background: linear-gradient(180deg,var(--af-c-panel-deep),var(--af-c-panel-deep)); border: 2px solid var(--af-c-wood); border-radius:var(--af-r-5);
@@ -4547,20 +5027,24 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       #af-social-panel .st { color: var(--af-c-text-dim); font-size:var(--af-font-size-xs); min-height: 16px; }
     `;
     document.head.appendChild(css);
-    // 📜 任务按钮 + 面板
+    // 📜 任务按钮（一级入口，木牌质感）+ 面板（手账质感）
     const tbtn = document.createElement('div');
     tbtn.id = 'af-task-btn';
-    tbtn.textContent = '📜 任务';
+    tbtn.className = 'af-rail-primary';
+    tbtn.innerHTML = (window.AFUNI && window.AFUNI.icon) ? window.AFUNI.icon('task') + '任务' : '📜 任务';
+    tbtn.title = '任务书：当前推荐 + 全部章节';
     document.body.appendChild(tbtn);
     const tpanel = document.createElement('div');
     tpanel.id = 'af-task-panel';
+    tpanel.className = 'af-journal';
     tpanel.innerHTML = '<div class="hd"><b>📜 任务书</b><span class="x" id="af-task-x">✕</span></div><div id="af-task-list"><div style="color:var(--af-c-text-dim)">加载中…</div></div>';
     document.body.appendChild(tpanel);
     AFUNI.on(tbtn, () => { tpanel.style.display = 'flex'; refreshTasks(); });
     AFUNI.on(tpanel.querySelector('#af-task-x'), () => { tpanel.style.display = 'none'; }, { cls: false });
-    // 点击玩家交互面板
+    // 点击玩家交互面板（手账质感）
     const spanel = document.createElement('div');
     spanel.id = 'af-social-panel';
+    spanel.className = 'af-journal';
     spanel.innerHTML = `
       <div class="hd"><b id="af-sp-name">玩家</b><span class="x" id="af-sp-x">✕</span></div>
       <div class="bd">
@@ -4832,20 +5316,24 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     const isMkt = AF_ACT_MARKET.indexOf(action) >= 0;
     const isFarm = AF_ACT_FARM.indexOf(action) >= 0;
     if (!isMkt && !isFarm) return;                       // 其它动作（社交/任务等）不在此回显
+    // P0-3：只认 requestId 回执更新 pending（旧服务端不带 requestId 时按 action 兜底清最早一条）
+    const requestId = String(msg.requestId || '');
+    if (requestId) afResolvePending(requestId);
+    else if (AFSTATE) { try { AFSTATE.endActByAction(action); } catch (e) {} }
     const ok = !!msg.ok;
     const text = String(msg.msg || (ok ? '完成' : '失败'));
     const line = (ok ? '✅ ' : '❌ ') + afActCn(action) + '：' + text;
     // 失败必进聊天流（含「这块地是 X 的，不能替他种」）；成功也进流，进村日志可回溯
     if (window.__AF_CHAT_ADD__) window.__AF_CHAT_ADD__('系统', line);
-    // toast：失败一律提示；成功只在相关面板打开时提示，避免日常操作刷屏
+    // toast：失败一律提示（人话原因）；成功只在相关面板打开时提示，避免日常操作刷屏
     const mktEl = document.getElementById('af-market-panel');
     const farmEl = document.getElementById('af-farm-panel');
     const mktOpen = !!(mktEl && mktEl.style.display === 'flex');
     const farmOpen = !!(farmEl && farmEl.style.display === 'flex');
     if (!ok || (isMkt && mktOpen) || (isFarm && farmOpen)) toast(text, ok ? 'ok' : 'err');
-    // 结算后刷新对应面板（金币/挂单/地块状态都变了）
-    if (isMkt && window.__AF_MKT_REFRESH__) window.__AF_MKT_REFRESH__();
-    if (window.__AF_FARM_REFRESH__) window.__AF_FARM_REFRESH__();
+    // 结算后刷新对应面板（金币/挂单/地块状态都变了）；失败即回滚到服务端权威状态。
+    // P0-3：面板正在输入时广播不覆盖草稿 —— 挂起到 blur 后补刷。
+    flushAfRefresh();
   };
 
   // ── 农田与物资面板 ────────────────────────────────────────────────────────
@@ -4888,7 +5376,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       '可偷 <b class="af-trade-err">' + steal + '</b> 株</div>' +
       '<div class="af-trade-fee" style="margin:6px 0 0">偷菜：<b>别人成熟</b>的作物也能收（单次最多 5 株），收完作物消失、归属不变；' +
       '但<b>不能给别人种地</b> —— 播种只认「你自己犁过的地」，落在别人地里的播种会被服务端丢弃并回执。<br>' +
-      '生长按游戏日推进：<b>第 growDay/days 天</b>成熟，成熟后才能收获。</div>' +
+      '生长按游戏日慢慢长，长熟了才能收获（面板里会显示长到第几天）。</div>' +
       (afFarm.err ? '<div class="af-trade-err" style="font-size:var(--af-font-size-micro);margin-top:4px">' + escHtml(afFarm.err) + '</div>' : '') +
       '</div>';
 
@@ -4907,22 +5395,27 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           '选中 <b>(' + (cell ? cell.gx : '?') + ',' + (cell ? cell.gy : '?') + ')</b>' +
           (cropPlot
             ? '<br>' + escHtml(cropPlot.cropName || nameOf(cropPlot.cropId)) +
-              ' · 第 <b>' + (cropPlot.growDay != null ? cropPlot.growDay : '?') + '/' + (cropPlot.days != null ? cropPlot.days : '?') + '</b> 天' +
-              (cropPlot.ripe ? ' <b class="af-trade-ok">已成熟</b>' : '') +
+              /* P1-4：不再展示「第 X/Y 天」，改为玩家视角的剩余动作（还需 N 天 / 明天成熟 / 今天就能收） */
+              (cropPlot.ripe ? ' <b class="af-trade-ok">已成熟，今天就能收</b>'
+                : (cropPlot.days != null && cropPlot.growDay != null
+                  ? (cropPlot.days - cropPlot.growDay <= 1 ? ' <b>明天成熟</b>' : '还需 <b>' + (cropPlot.days - cropPlot.growDay) + ' 天</b>')
+                  : '')) +
               '<br><span class="af-trade-dim">主人：' + escHtml(cropPlot.ownerNick || afNickOf(cropPlot.owner)) + '</span>' +
               (cropPlot.mine ? '' : (cropPlot.ripe ? ' <span class="af-trade-err">可偷</span>' : '')) +
-              (cropPlot.watered ? '' : ' <span class="af-trade-dim">· 没浇水</span>')
+              (cropPlot.watered ? ' <span class="af-trade-dim">· 已浇水</span>' : ' <span class="af-trade-dim">· 还需浇 1 次水</span>')
             : '<br><span class="af-trade-dim">' + (plot
                 ? ('已犁过（主人：' + escHtml(plot.ownerNick || afNickOf(plot.owner)) + '）' + (plot.mine ? '，可播种' : '，你不能替他种'))
                 : '这块没作物（可犁地/播种）') + '</span>') +
         '</div></div>';
     }
 
-    // 农事按钮
+    // 农事按钮（P0-2a：playerAct=false 时置灰，点击转 Agent 委托）
+    const farmBtnCls = afPlayerAct ? '' : ' af-off';
+    const farmBtnAttr = afPlayerAct ? '' : ' title="当前需由 Agent 代做（点击即委托）"';
     h += '<div class="af-trade-row" style="margin-top:6px">' +
-      '<span class="af-trade-btn" data-act="till">犁地</span>' +
-      '<span class="af-trade-btn" data-act="water">浇水</span>' +
-      '<span class="af-trade-btn pri" data-act="harvest">收获/偷菜</span>' +
+      '<span class="af-trade-btn' + farmBtnCls + '"' + farmBtnAttr + ' data-act="till">犁地</span>' +
+      '<span class="af-trade-btn' + farmBtnCls + '"' + farmBtnAttr + ' data-act="water">浇水</span>' +
+      '<span class="af-trade-btn pri' + farmBtnCls + '"' + farmBtnAttr + ' data-act="harvest">收获/偷菜</span>' +
       '</div>';
     const seeds = afFarmSeedList();
     if (!afFarm.seed && seeds.length) afFarm.seed = seeds[0].id;
@@ -4933,7 +5426,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           escHtml(it.name) + '（持有' + (afHold(it.id) == null ? '?' : afHold(it.id)) + '）</option>').join('')
           : '<option value="">没有种子（先去杂货店买）</option>') +
       '</select>' +
-      '<span class="af-trade-btn pri" data-act="plant">播种</span>' +
+      '<span class="af-trade-btn pri' + farmBtnCls + '"' + farmBtnAttr + ' data-act="plant">播种</span>' +
       '</div>';
 
     // 我的农田列表
@@ -4947,9 +5440,10 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const can = p.mine;
       return '<div class="af-trade-line" data-goto="' + p.x + ',' + p.y + '">' +
         '<span class="nm">' + (p.ripe ? '🌾 ' : '🌱 ') + escHtml(p.cropName || nameOf(p.cropId)) +
-        ' <span class="af-trade-dim">(' + p.x + ',' + p.y + ') ' + (p.growDay != null ? p.growDay : '?') + '/' + (p.days != null ? p.days : '?') + '天' +
+        ' <span class="af-trade-dim">(' + p.x + ',' + p.y + ')' +
+        (p.ripe ? ' 可收获' : (p.days != null && p.growDay != null ? (p.days - p.growDay <= 1 ? ' 明天成熟' : '还需 ' + (p.days - p.growDay) + ' 天') : '')) +
         (p.watered ? ' · 已浇' : '') + (p.mine ? '' : ' · ' + escHtml(p.ownerNick || afNickOf(p.owner))) + '</span></span>' +
-        (p.ripe ? '<span class="af-trade-btn pri" data-harvest="' + p.x + ',' + p.y + '">' + (can ? '收' : '偷') + '</span>' : '') +
+        (p.ripe ? '<span class="af-trade-btn pri' + farmBtnCls + '"' + farmBtnAttr + ' data-harvest="' + p.x + ',' + p.y + '">' + (can ? '收' : '偷') + '</span>' : '') +
         '</div>';
     }).join('') + (emptyMine ? '<div class="af-trade-dim" style="font-size:var(--af-font-size-micro)">另有 ' + emptyMine + ' 块自己的空地待播种</div>' : '')
       : '<span class="af-trade-dim">' + (afFarm.err ? escHtml(afFarm.err) : (emptyMine ? '有 ' + emptyMine + ' 块自己的空地待播种' : '还没有可显示的地块')) + '</span>') + '</div>';
@@ -4957,9 +5451,9 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     // 洒水器
     h += '<div class="af-trade-hd">洒水器（杂货店货架价）</div>';
     h += '<div class="af-trade-row">' + AF_SPRINKLERS.map(sp =>
-      '<span class="af-trade-btn" data-buy="' + sp.id + '">' + escHtml(nameOf(sp.id)) + ' ' + sp.price + '币' +
+      '<span class="af-trade-btn' + farmBtnCls + '"' + farmBtnAttr + ' data-buy="' + sp.id + '">' + escHtml(nameOf(sp.id)) + ' ' + sp.price + '币' +
       '<span class="af-trade-dim"> 持有' + (afHold(sp.id) == null ? '?' : afHold(sp.id)) + '</span></span>').join('') + '</div>';
-    h += '<div class="af-trade-row"><span class="af-trade-btn" data-act="place-sprinkler">安装到选中格</span>' +
+    h += '<div class="af-trade-row"><span class="af-trade-btn' + farmBtnCls + '"' + farmBtnAttr + ' data-act="place-sprinkler">安装到选中格</span>' +
       '<span class="af-trade-dim" style="font-size:var(--af-font-size-micro)">每天自动浇水 2 次；覆盖：初级 3×3 · 中级 5×5 · 高级 7×7</span></div>';
     h += '<div class="af-trade-list">' + (afFarm.sprinklers.length
       ? afFarm.sprinklers.map(sp => '<div class="af-trade-line"><span class="nm">💧 (' + sp.x + ',' + sp.y + ') 覆盖 ' +
@@ -4972,16 +5466,17 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     h += '<div class="af-trade-row">' +
       '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">木材 持有 ' + (afHold(18) == null ? '?' : afHold(18)) + '</span>' +
       '<input id="af-farm-rec-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
-      '<span class="af-trade-btn" data-act="recycle">回炉</span>' +
+      '<span class="af-trade-btn' + farmBtnCls + '"' + farmBtnAttr + ' data-act="recycle">回炉</span>' +
       '<span class="af-trade-dim" style="font-size:var(--af-font-size-micro)">约 ' + woodPrice + ' 金币/个（回收价低于订单簿卖方实收 90%）</span>' +
       '</div>';
 
     bd.innerHTML = h;
-    if (afActBlocked) {
+    /* P0-2a 首屏说明（正面口径）：直接能做的 / 需要 Agent 代做的，一句话说清 */
+    if (!afPlayerAct) {
       const w = document.createElement('div');
       w.className = 'af-trade-err';
       w.style.cssText = 'font-size:var(--af-font-size-micro);line-height:1.5;margin-top:8px';
-      w.textContent = '⚠ 当前服务端未开放玩家端 act：犁地/播种/浇水/收获/买卖都不会被执行（act 只在 Agent 通道）。请让 Agent 代做，或让房主升级服务端。';
+      w.textContent = '你可以直接：走路 / 看世界 / 聊天；农事和交易由 Agent 代做（按钮已置灰，点击即把委托发给 Agent）。';
       bd.appendChild(w);
     }
     afFarmBind();
@@ -5006,15 +5501,25 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     });
     bd.querySelectorAll('[data-harvest]').forEach(b => {
       aOn(b, () => {
+        if (b.__afRid) return; // pending 中不重发（只认 requestId 回执）
         const xy = String(b.getAttribute('data-harvest')).split(',');
-        afSendAct('harvest', afCellPx(Number(xy[0]), Number(xy[1])));
+        const rid = afSendAct('harvest', afCellPx(Number(xy[0]), Number(xy[1])));
+        if (rid) afSetPending(b, rid);
       });
     });
     bd.querySelectorAll('[data-act]').forEach(b => {
-      aOn(b, () => afFarmDo(b.getAttribute('data-act')));
+      aOn(b, () => {
+        if (b.__afRid) return;
+        const rid = afFarmDo(b.getAttribute('data-act'));
+        if (rid) afSetPending(b, rid);
+      });
     });
     bd.querySelectorAll('[data-buy]').forEach(b => {
-      aOn(b, () => afSendAct('buy', { itemId: Number(b.getAttribute('data-buy')), count: 1 }));
+      aOn(b, () => {
+        if (b.__afRid) return;
+        const rid = afSendAct('buy', { itemId: Number(b.getAttribute('data-buy')), count: 1 });
+        if (rid) afSetPending(b, rid);
+      });
     });
     const seedSel = document.getElementById('af-farm-seed');
     if (seedSel) seedSel.addEventListener('change', (e) => { afFarm.seed = Number(e.target.value) || 0; });
@@ -5022,31 +5527,29 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
 
   function afFarmDo(kind) {
     const cell = afFarmCell();
-    if (!cell) { toast('取不到你的位置，先移动一步', 'err'); return; }
+    if (!cell) { toast('取不到你的位置，先移动一步', 'err'); return null; }
     const px = afCellPx(cell.gx, cell.gy);
-    if (kind === 'till') { afSendAct('till', px); return; }
-    if (kind === 'water') { afSendAct('water', px); return; }
-    if (kind === 'harvest') { afSendAct('harvest', px); return; }
+    if (kind === 'till') { return afSendAct('till', px) || null; }
+    if (kind === 'water') { return afSendAct('water', px) || null; }
+    if (kind === 'harvest') { return afSendAct('harvest', px) || null; }
     if (kind === 'plant') {
       const seed = afFarm.seed || Number((document.getElementById('af-farm-seed') || {}).value);
-      if (!seed) { toast('先选一种种子', 'err'); return; }
-      afSendAct('plant', Object.assign({ itemId: seed }, px));
-      return;
+      if (!seed) { toast('先选一种种子', 'err'); return null; }
+      return afSendAct('plant', Object.assign({ itemId: seed }, px)) || null;
     }
     if (kind === 'place-sprinkler') {
       const held = AF_SPRINKLERS.filter(sp => (afHold(sp.id) || 0) > 0);
-      if (!held.length) { toast('背包里没有洒水器，先买一个', 'err'); return; }
-      afSendAct('place', Object.assign({ itemId: held[0].id }, px));
-      return;
+      if (!held.length) { toast('背包里没有洒水器，先买一个', 'err'); return null; }
+      return afSendAct('place', Object.assign({ itemId: held[0].id }, px)) || null;
     }
     if (kind === 'recycle') {
       const q = Number((document.getElementById('af-farm-rec-qty') || {}).value);
-      if (!Number.isInteger(q) || q <= 0) { toast('回炉数量需为正整数', 'err'); return; }
+      if (!Number.isInteger(q) || q <= 0) { toast('回炉数量需为正整数', 'err'); return null; }
       const have = afHold(18);
-      if (have != null && have < q) { toast('木材不足：持有 ' + have + '，要回炉 ' + q, 'err'); return; }
-      afSendAct('recycle', { itemId: 18, qty: q });
-      return;
+      if (have != null && have < q) { toast('木材不足：持有 ' + have + '，要回炉 ' + q, 'err'); return null; }
+      return afSendAct('recycle', { itemId: 18, qty: q }) || null;
     }
+    return null;
   }
 
   async function afFarmLoad() {
@@ -5081,13 +5584,15 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     btn.title = '农田/偷菜/洒水器/回炉（农业与物资）';
     btn.setAttribute('role', 'button');
     btn.setAttribute('aria-label', '农田与物资');
-    btn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:var(--af-z-rail);cursor:pointer;' +
+    btn.style.cssText = 'position:fixed;right:10px;top:110px;z-index:var(--af-z-rail);cursor:pointer;' +
       'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
       'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40);transition:all var(--af-d-fast) ease';
     afExtraRoot().appendChild(btn);
+    btn.className = 'af-rail-primary';   // P1-3：一级入口「农田」木牌质感（点击区 ≥40px，正文 ≥14px）
 
     const panel = document.createElement('div');
     panel.id = 'af-farm-panel';
+    panel.className = 'af-journal';
     panel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:400px;max-width:94vw;display:none;flex-direction:column;' +
       'background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);' +
       'border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);' +
@@ -5140,6 +5645,201 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && panel.style.display === 'flex') panel.style.display = 'none'; });
   }
 
+  // ---------- P1-3：更多 → 村庄手账（二级抽屉）
+  // 右侧默认只留 5 个一级入口：Agent / 任务 / 农田 / 聊天 / 更多。
+  // 行情、加工、图鉴、大地图、快传、日程、私聊、日记、人设卡、人物志、委托、认领、日报、帮助、设置、图层
+  // 全部收进「更多」面板（同一功能只留一个入口；私聊入口已合并到一级「聊天」桥接）。
+  // 面板本体挂 afExtraRoot()（R10.1：常驻根不新增）；打开走既有面板逻辑（.click() 复用原按钮处理器）。 ----------
+  function injectJournalUI() {
+    if (document.getElementById('af-more-btn')) return;
+    const css = document.createElement('style');
+    css.textContent = `
+      #af-more-btn { position: fixed; right: 10px; bottom: 56px; z-index: var(--af-z-rail,99990); cursor: pointer; }
+      #af-village-journal { position: fixed; top: 50%; left: 50%; transform: translate(-50%,-50%); z-index: var(--af-z-panel-hi,100001);
+        width: min(480px, 94vw); max-height: 80vh; display: none; flex-direction: column; overflow: hidden; }
+      #af-village-journal .af-jr-bd { padding: 12px 14px; overflow-y: auto; line-height: 1.6; }
+      #af-village-journal .af-jr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+      #af-village-journal .af-jr-sec { color: var(--af-c-wood); font-size: var(--af-font-size-xs); letter-spacing: 1px;
+        margin: 12px 0 4px; border-bottom: 1px dashed var(--af-c-wood); }
+      #af-village-journal .af-jr-note { font-size: var(--af-font-size-xs); color: var(--af-c-ink-soft); }
+      #af-village-journal .af-jr-table { width: 100%; border-collapse: collapse; font-size: var(--af-font-size-xs); }
+      #af-village-journal .af-jr-table th, #af-village-journal .af-jr-table td { border: 1px solid var(--af-c-wood-edge);
+        padding: 3px 6px; text-align: left; }
+      #af-village-journal .af-jr-table th { color: var(--af-c-wood); }
+      #af-village-journal .af-jr-loading, #af-village-journal .af-jr-empty { color: var(--af-c-ink-soft); font-size: var(--af-font-size-xs); padding: 6px 0; }
+      @media (max-width: 520px) { #af-village-journal .af-jr-grid { grid-template-columns: 1fr; } }
+    `;
+    document.head.appendChild(css);
+
+    const moreBtn = document.createElement('div');
+    moreBtn.id = 'af-more-btn';
+    moreBtn.className = 'af-rail-primary';
+    moreBtn.innerHTML = (window.AFUNI && window.AFUNI.icon) ? window.AFUNI.icon('more') + '更多' : '更多';
+    moreBtn.title = '村庄手账：行情 / 加工 / 图鉴 / 大地图 / 快传 / 日程 / 私聊 / 日记 / 设置';
+    afExtraRoot().appendChild(moreBtn);
+
+    const journal = document.createElement('div');
+    journal.id = 'af-village-journal';
+    journal.className = 'af-journal';
+    journal.innerHTML = '<div class="hd"><b>村庄手账</b><span class="x" id="af-jr-x">✕</span></div><div class="af-jr-bd" id="af-jr-bd"></div>';
+    afExtraRoot().appendChild(journal);
+
+    const bd = journal.querySelector('#af-jr-bd');
+    const close = () => { journal.style.display = 'none'; };
+    AFUI.on(moreBtn, () => {
+      if (journal.style.display === 'flex') { close(); return; }
+      renderJournal();
+      journal.style.display = 'flex';
+      try { journal.querySelector('#af-jr-x').focus(); } catch (e) {}
+    });
+    AFUI.on(journal.querySelector('#af-jr-x'), close, { cls: false });
+    document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && journal.style.display === 'flex') close(); });
+    document.addEventListener('pointerdown', (e) => {
+      if (journal.style.display !== 'flex') return;
+      if (journal.contains(e.target) || moreBtn.contains(e.target)) return;
+      close();
+    });
+
+    function entry(iconName, label, targetId, title, count) {
+      const b = document.createElement('div');
+      b.className = 'af-sec-entry';
+      b.innerHTML = (window.AFUNI && window.AFUNI.icon) ? window.AFUNI.icon(iconName) : '';
+      const t = document.createElement('span');
+      t.textContent = label;
+      b.appendChild(t);
+      if (count != null) {
+        const c = document.createElement('span');
+        c.className = 'af-sec-count';
+        c.textContent = String(count);
+        b.appendChild(c);
+      }
+      b.title = String(title || label);
+      AFUI.on(b, () => {
+        const target = document.getElementById(targetId);
+        if (!target) { toast('这个入口还没准备好', 'err'); return; }
+        if (targetId === 'af-roster-btn') {   // 人物志面板原本不置 display，这里补上
+          const p = document.getElementById('af-roster-panel');
+          if (p) p.style.display = 'flex';
+          target.click();
+          return;
+        }
+        if (targetId === 'af-map-layers') {   // 图层开关是双按钮组：点第一枚（路网）切换
+          const first = target.querySelector('button');
+          if (first) first.click();
+          return;
+        }
+        target.click();   // 复用原按钮处理器：面板/浮层逻辑零改动
+      }, { cls: false });
+      return b;
+    }
+
+    function renderJournal() {
+      bd.innerHTML = '';
+      const grid = document.createElement('div');
+      grid.className = 'af-jr-grid';
+      const secV = document.createElement('div');
+      secV.className = 'af-jr-sec';
+      secV.textContent = '村庄手账';
+      const entries = [
+        ['market', '行情', 'af-market-btn', '订单簿行情、挂单与最近成交'],
+        ['craft', '加工', 'af-craft-btn', '料理台加工链与倒计时'],
+        ['book', '图鉴', 'af-poi-btn', '全村 POI 文本地图（开发态内容）'],
+        ['map', '大地图', 'af-bigmap-btn', '当前位置、附近地标与周边方格'],
+        ['relay', '快传', 'af-relay-btn', '选地标直接前往'],
+        ['calendar', '日程', 'af-npc-btn', '全村 NPC 当前活动'],
+        ['dm', '私聊', 'af-wxdm-btn', '微信式私聊（与一级「聊天」同一会话）'],
+        ['diary', '日记', 'af-diary-btn', 'Agent 写给你的日记'],
+        ['card', '人设卡', 'af-card-btn', '你的人设卡 / 抽卡'],
+        ['users', '人物志', 'af-roster-btn', '全村人物关系'],
+        ['delegate', '委托', 'af-delegate-btn', '委托栏（随 Agent 夜间活动解锁）'],
+        ['claim', '认领', 'af-claim-btn', '资源租约认领查看'],
+        ['report', '日报', 'af-report-btn', '经济概况 + 活跃统计 + 经济总账'],
+        ['help', '帮助', 'af-help-btn', '快捷操作与斜杠命令'],
+        ['settings', '设置', 'af-settings-btn', '名牌显隐 / 音量 / 退出登录'],
+        ['layers', '路网/地标', 'af-map-layers', '小地图图层显隐（点击切换路网）'],
+      ];
+      for (const [icon, label, id, title] of entries) {
+        // 开发态门控内容（图鉴）默认不进手账；window.AF_DEV_UI=1 时恢复
+        if (id === 'af-poi-btn' && !window.AF_DEV_UI) continue;
+        grid.appendChild(entry(icon, label, id, title));
+      }
+      bd.appendChild(secV);
+      bd.appendChild(grid);
+      renderEconomyLedger();
+      renderNewbieGuard();
+    }
+
+    // ---- P1-4 经济护栏：/af/economy-design 金币 Faucet/Sink 清单展示（服务端已有该端点） ----
+    function renderEconomyLedger() {
+      const sec = document.createElement('div');
+      sec.className = 'af-jr-sec';
+      sec.textContent = '经济总账（金币水龙头 / 水槽）';
+      bd.appendChild(sec);
+      const box = document.createElement('div');
+      box.innerHTML = '<div class="af-jr-loading">正在读取服务端经济设计总账…</div>';
+      bd.appendChild(box);
+      afFetchJson('/af/economy-design').then((r) => {
+        if (!r.ok || !r.json) {
+          box.innerHTML = '<div class="af-jr-empty">' + escHtml(afDegradeText(r)) + '</div>';
+          return;
+        }
+        const j = r.json;
+        let h = '';
+        h += '<div class="af-jr-note">版本 v' + escHtml(j.tableVersion != null ? j.tableVersion : '?') +
+          ' · 通胀目标带 ' + escHtml(Number(j.inflationTarget && j.inflationTarget.bandLow) || '?') + '–' +
+          escHtml(Number(j.inflationTarget && j.inflationTarget.bandHigh) || '?') +
+          ' · 当前指数 ' + escHtml(j.actual && j.actual.inflationIndex != null ? Number(j.actual.inflationIndex).toFixed(2) : '—') + '</div>';
+        // 政策（水龙头参数）
+        const pol = j.policy || {};
+        h += '<table class="af-jr-table"><tr><th>水龙头（投放）</th><th>设计值</th></tr>';
+        h += '<tr><td>种子价格系数</td><td>×' + escHtml(pol.seedPriceMul != null ? pol.seedPriceMul : '?') + '</td></tr>';
+        const gather = j.gather || {};
+        const gk = Object.keys(gather);
+        if (gk.length) {
+          h += '<tr><td>采集投放</td><td>' + escHtml(gk.slice(0, 6).map((k) => k + ':' + JSON.stringify(gather[k]).slice(0, 40)).join('，')) + '</td></tr>';
+        }
+        h += '</table>';
+        // 作物 ROI（水龙头明细）
+        h += '<table class="af-jr-table"><tr><th>作物（水龙头）</th><th>种子</th><th>售价</th><th>ROI</th><th>周期</th></tr>';
+        for (const c of (j.crops || []).slice(0, 10)) {
+          h += '<tr><td>' + escHtml(c.name || ('#' + c.cropItemId)) + '</td><td>' + escHtml(c.seedCost) + '</td><td>' +
+            escHtml(c.sellPrice) + '</td><td>×' + escHtml(c.roi != null ? c.roi : '?') + '</td><td>' + escHtml(c.growDays) + ' 天</td></tr>';
+        }
+        h += '</table>';
+        // 费用（水槽）
+        const fees = j.fees || {};
+        h += '<table class="af-jr-table"><tr><th>水槽（回收）</th><th>设计值</th></tr>';
+        for (const [k, v] of Object.entries(fees)) {
+          h += '<tr><td>' + escHtml(k) + '</td><td>' + escHtml(typeof v === 'object' ? JSON.stringify(v) : String(v)) + '</td></tr>';
+        }
+        h += '<tr><td>成交手续费（实盘）</td><td>' + Math.round(((j.actual && j.actual.tradeFeeRate) || 0) * 100) + '%（卖方实收 90%，烧币回收）' +
+          ' · 通胀上浮 ×' + escHtml((j.actual && j.actual.feeMultiplier) || '?') + '</td></tr>';
+        h += '<tr><td>货币总量（实盘）</td><td>' + escHtml((j.actual && j.actual.moneySupply) || '—') + '</td></tr>';
+        h += '</table>';
+        if ((j.alerts || []).length) {
+          h += '<div class="af-err" style="margin-top:6px">' + escHtml(j.alerts.join('；')) + '</div>';
+        }
+        box.innerHTML = h;
+      }).catch(() => { box.innerHTML = '<div class="af-jr-empty">经济总账读取失败（不影响游戏）</div>'; });
+    }
+
+    // ---- P1-4 新手护栏文案：新手任务一次性、防叠、无风险正收益 ----
+    function renderNewbieGuard() {
+      const sec = document.createElement('div');
+      sec.className = 'af-jr-sec';
+      sec.textContent = '新手说明';
+      bd.appendChild(sec);
+      const box = document.createElement('div');
+      box.className = 'af-jr-note';
+      box.innerHTML = '· 新手任务都是<b>一次性</b>的：做完就结算，不用反复刷，也不会叠加重复奖励。<br>' +
+        '· 引导给的速生种子当分钟就能收：第一个奖励在进村后一分钟内就会到手。<br>' +
+        '· 没有「无风险正收益」的漏洞可叠：金币水龙头（卖菜/采集）与水槽（手续费/回收）总账见上方，' +
+        '系统按通胀指数动态上浮回收，费用封顶 1.5×。<br>' +
+        '· 农事和交易可以由你的 Agent 代做（按钮置灰时点一下即转委托），你只管走路、看世界、聊天。';
+      bd.appendChild(box);
+    }
+  }
+
   // 进村后注入（依赖 AFUNI/aOn 与账号态；与其它面板同一时机：startNetwork）
 
   // ---------- U6/U7/U9 + 五件套（帮助/设置）：紧凑入口按钮 + 小浮层（open-work.md §五） ----------
@@ -5148,7 +5848,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
   // /af/delegates 与 mapgrid 的 claims 字段均不存在（http.ts 已核），两处按欠账表给占位文案；
   // 日报卡走现成的 /af/economy + /af/metrics，字段以服务端实际返回为准。
   try {
-    (function () {
+    /* P0-4：登录态/游戏态分离 —— 帮助/设置等右侧入口随世界 UI 一起注入（afEnterWorldUI 调用） */
+    window.__AF_INJECT_HELP_SETTINGS__ = function () {
       if (document.getElementById('af-delegate-btn')) return; // 防重复注入
       const css = document.createElement('style');
       css.textContent = `
@@ -5293,17 +5994,47 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const settingsBody =
         '<div style="margin-bottom:10px"><label style="display:flex;align-items:center;gap:8px;font-size:var(--af-font-size-xs);cursor:pointer">' +
         '<input type="checkbox" id="af-set-np"> 名牌显隐</label></div>' +
-        '<div style="margin-bottom:10px"><div style="font-size:var(--af-font-size-xs);margin-bottom:4px">音乐（BGM）<span id="af-set-mval" style="float:right;color:var(--af-c-text-dim)"></span></div>' +
-        '<input type="range" id="af-set-mvol" min="0" max="1" step="0.05" style="width:100%"></div>' +
-        '<div style="margin-bottom:10px"><div style="font-size:var(--af-font-size-xs);margin-bottom:4px">音效（SFX）<span id="af-set-sval" style="float:right;color:var(--af-c-text-dim)"></span></div>' +
-        '<input type="range" id="af-set-svol" min="0" max="1" step="0.05" style="width:100%"></div>' +
+        '<div id="af-set-vols"></div>' +
         '<div style="border-top:1px dashed var(--af-c-edge);padding-top:8px;font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim)">' +
-        '小地图图层开关见右上角「路网」「地标」按钮（状态持久化）。</div>';
+        '小地图图层开关在「更多 → 村庄手账」（状态持久化）。</div>';
       const settingsPanel = mkPanel('af-settings-panel', '⚙ 设置', settingsBody, 462);
       mkBtn('af-settings-btn', '⚙ 设置', () => togglePop(settingsPanel, 462));
+      /* P0-3：设置变真模态 —— 居中 + max-height:calc(100vh - 32px) + 内部滚动，
+         720p/768p 不再溢出（原 top:500 定高、底边 ~822px 出视口）；
+         打开时焦点进首个控件、Tab 困在面板内、Esc 关闭（closePops 已覆盖）。 */
+      (function afSettingsModal() {
+        const p = settingsPanel, bd = p.querySelector('.bd');
+        p.style.left = '50%'; p.style.top = '50%'; p.style.right = 'auto';
+        p.style.transform = 'translate(-50%,-50%)';
+        p.style.width = '300px'; p.style.maxWidth = '92vw';
+        p.style.maxHeight = 'calc(100vh - 32px)';
+        bd.style.maxHeight = 'calc(100vh - 120px)';
+        bd.style.overflowY = 'auto';
+        const focusables = () => Array.from(p.querySelectorAll('input,button,select,[tabindex]'))
+          .filter(el => !!(el.offsetParent || el.getClientRects().length));
+        p.addEventListener('keydown', (e) => {
+          if (e.key !== 'Tab') return;
+          const f = focusables(); if (!f.length) return;
+          const first = f[0], last = f[f.length - 1], ae = document.activeElement;
+          if (e.shiftKey && (ae === first || !p.contains(ae))) { e.preventDefault(); last.focus(); }
+          else if (!e.shiftKey && (ae === last || !p.contains(ae))) { e.preventDefault(); first.focus(); }
+        });
+        const _togglePop = togglePop;
+        togglePop = function (panel, top) {
+          _togglePop(panel, top);
+          if (panel === p) { const f = focusables(); if (f.length) { try { f[0].focus(); } catch (err) {} } }
+        };
+      })();
 
       const VOL_KEY = { bgm: 'af.musicVol', sfx: 'af.sfxVol' };
-      function volNum(x) { const n = Number(x); return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null; }
+      /* P1-5：初值修复 —— volNum(null) 曾返回 0（Number(null)=0），没保存过音量的账号
+         打开设置就显示 0%。现在：null/空一律返回 null，落到 AFAUD 真实音量（上次保存值）
+         或产品默认（bgm 50% / sfx 80%），滑块初值即真实值。 */
+      function volNum(x) {
+        if (x == null || x === '') return null;
+        const n = Number(x);
+        return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
+      }
       function getVol(w) {
         try { const n = volNum(localStorage.getItem(VOL_KEY[w])); if (n !== null) return n; } catch (e) {}
         try { const av = window.AFAUD && window.AFAUD.volume && volNum(window.AFAUD.volume[w]); if (av !== null) return av; } catch (e) {}
@@ -5318,13 +6049,27 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const npChk = settingsPanel.querySelector('#af-set-np');
       try { npChk.checked = localStorage.getItem('af.showNameplates') !== '0'; } catch (e) {}
       npChk.addEventListener('change', () => { try { localStorage.setItem('af.showNameplates', npChk.checked ? '1' : '0'); } catch (e) {} try { if (window.__AF_APPLY_NAMEPLATES__) window.__AF_APPLY_NAMEPLATES__(); } catch (e) {} });
-      const mvRange = settingsPanel.querySelector('#af-set-mvol'), mvVal = settingsPanel.querySelector('#af-set-mval');
-      const svRange = settingsPanel.querySelector('#af-set-svol'), svVal = settingsPanel.querySelector('#af-set-sval');
-      function syncSlider(range, valEl, w) { range.value = String(getVol(w)); valEl.textContent = Math.round(getVol(w) * 100) + '%'; }
+      /* P1-3：统一表单字段组件（AFUI.field：标签 + 控件 + 错误位） */
+      const volsBox = settingsPanel.querySelector('#af-set-vols');
+      function mkVolRow(label, id) {
+        const range = document.createElement('input');
+        range.id = id; range.type = 'range'; range.min = '0'; range.max = '1'; range.step = '0.05'; range.style.width = '100%';
+        const val = document.createElement('span');
+        val.style.cssText = 'float:right;color:var(--af-c-text-dim);font-size:var(--af-font-size-xs)';
+        const f = (window.AFUNI && window.AFUNI.field) ? window.AFUNI.field(label, range) : null;
+        if (f) { f.style.marginBottom = '10px'; f.appendChild(val); volsBox.appendChild(f); }
+        else { const w = document.createElement('div'); w.style.marginBottom = '10px'; w.appendChild(val); w.appendChild(range); volsBox.appendChild(w); }
+        return { range, val };
+      }
+      const mv = mkVolRow('音乐（BGM）', 'af-set-mvol');
+      const sv = mkVolRow('音效（SFX）', 'af-set-svol');
+      const mvRange = mv.range, mvVal = mv.val;
+      const svRange = sv.range, svVal = sv.val;
+      function syncSlider(range, valEl, w) { const v = getVol(w); range.value = String(v); valEl.textContent = Math.round(v * 100) + '%'; }
       syncSlider(mvRange, mvVal, 'bgm'); syncSlider(svRange, svVal, 'sfx');
       mvRange.addEventListener('input', () => { setVol('bgm', Number(mvRange.value)); mvVal.textContent = Math.round(Number(mvRange.value) * 100) + '%'; });
       svRange.addEventListener('input', () => { setVol('sfx', Number(svRange.value)); svVal.textContent = Math.round(Number(svRange.value) * 100) + '%'; });
-    })();
+    };
   } catch (e) { console.warn('[AF] 紧凑 UI 入口注入失败：', e && e.message); }
 
   // ---------- 五件套余项（open-work.md §五，最后三件）：POI 图鉴 / 大地图 / 驿站快传 ----------
@@ -5343,7 +6088,11 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       poiBtn.style.cssText = 'position:fixed;right:10px;top:494px;z-index:var(--af-z-rail);cursor:pointer;' +
         'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
         'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
-      document.body.appendChild(poiBtn);
+      /* P0-2a：#af-poi-btn 与 #af-farm-btn 同坐标同尺寸（right:10/top:494），
+         中心点永远命中农田，图鉴点不到 —— 从右侧固定栈撤下。
+         P0-5：POI 文本地图坐标堆属开发态内容，入口按钮挂 AF_DEV_UI 门控，
+         面板代码原样保留（window.AF_DEV_UI=1 即可恢复）。 */
+      if (window.AF_DEV_UI) document.body.appendChild(poiBtn);
       const poiPanel = document.createElement('div');
       poiPanel.id = 'af-poi-panel';
       poiPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
@@ -5894,15 +6643,27 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         } else run();
       }
       // 挂在设置面板尾部（设置是本区的账号/系统面板，不新占屏幕槽位）
-      (function afAcctSettingsSection() {
+      // P0-4：设置面板随世界 UI 注入（__AF_INJECT_HELP_SETTINGS__），本段改为可延迟执行的具名函数，
+      //      由 afEnterWorldUI 在世界就绪后调用（幂等：已挂过即返回）。
+      window.__AF_ACCT_SETTINGS__ = function afAcctSettingsSection() {
         const sp = document.getElementById('af-settings-panel');
         const bd = sp && sp.querySelector('.bd');
         if (!bd || document.getElementById('af-acct-logout')) return;
         const box = document.createElement('div');
         box.style.cssText = 'border-top:1px dashed var(--af-c-edge); margin-top:10px; padding-top:8px;';
         const who = document.createElement('div');
+        who.id = 'af-acct-who';
         who.style.cssText = 'font-size:var(--af-font-size-xs); margin-bottom:6px; color:var(--af-c-text-dim);';
-        who.innerHTML = '账号：<b style="color:var(--af-c-paper)">' + escHtml(nick || uid || '未登录') + '</b>';
+        /* P0-3：账号从登录态实时读取（原实现注入时刻太早，字符串固化成「未登录」）；
+           welcome 到达 / 登录态变化时由 __AF_ACCT_REFRESH__ 重渲染。 */
+        function afAcctRefreshWho() {
+          try {
+            const name = LS.getItem('af_nick') || nick || LS.getItem('af_uid') || uid || '未登录';
+            who.innerHTML = '账号：<b style="color:var(--af-c-paper)">' + escHtml(String(name)) + '</b>';
+          } catch (e) {}
+        }
+        afAcctRefreshWho();
+        window.__AF_ACCT_REFRESH__ = afAcctRefreshWho;
         const row = document.createElement('div');
         row.style.cssText = 'display:flex; gap:6px; flex-wrap:wrap;';
         const out = document.createElement('span');
@@ -5914,7 +6675,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         row.appendChild(out); row.appendChild(go);
         box.appendChild(who); box.appendChild(row);
         bd.appendChild(box);
-      })();
+      };
       window.__AF_ACCT__ = { openSaves, openLetters, openFestival, logout: afAcctLogout, nameplatesOn: afAcctNameplatesOn, applyNameplates: afAcctApplyNameplates };
     })();
   } catch (e) { console.warn('[AF] 账号/信件/赛事面板注入失败：', e && e.message); }
@@ -5926,7 +6687,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
   // dm_result 回执；对方发言 dm_in{from,nick,text,agent?}。
   // 「我的司机」条目走 agent_msg/agent_reply（Agent 收件箱是唯一可用的自连通道，
   // dm_send 对本人 uid 服务端判「无效目标」）；Agent 发言以 🤖 前缀+苔绿气泡区分。
-  (function injectWxDmUI() {
+  // P0-4：登录态/游戏态分离 —— 由 afEnterWorldUI 在世界就绪后调用（登录前不显示私聊入口）。
+  function injectWxDmUI() {
     try {
       if (document.getElementById('af-wxdm-btn')) return; // 防重复注入
       const css = document.createElement('style');
@@ -6005,6 +6767,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       const btn = document.createElement('div');
       btn.id = 'af-wxdm-btn'; btn.textContent = '💬 私聊';
       btn.title = '微信式私聊：选联系人 → 气泡会话';
+      btn.className = 'af-sec-hidden';   // P1-3：私聊入口统一走一级「聊天」（af-chat-dm 桥），同名入口合并为一个
       document.body.appendChild(btn);
       const panel = document.createElement('div');
       panel.id = 'af-wxdm-panel';
@@ -6271,6 +7034,6 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         } catch (e) { console.warn('[AF] 打开私聊失败:', e && e.message); }
       };
     } catch (e) { console.warn('[AF] 微信式私聊面板注入失败：', e && e.message); }
-  })();
+  }
 
 })();

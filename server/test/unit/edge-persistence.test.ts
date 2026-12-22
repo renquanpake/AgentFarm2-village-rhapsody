@@ -9,9 +9,11 @@
 //
 // 每个用例只表达一个具体风险；失败用例的对错判定见交付报告（真 bug 附源码 file:line）。
 import { describe, it, expect, afterAll, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { spawn } from 'node:child_process';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { WorldState, bucketOf, WORLD_KEYS, PLAYER_KEYS, GLOBAL_KEYS } from '../../src/persistence/state.ts';
 import type { StateOpts } from '../../src/persistence/state.ts';
@@ -70,38 +72,60 @@ function readDoc(dir: string): { version?: number; datas: Array<{ key: string; v
 // ============================================================
 
 describe('A. 存档文件异常形态的降级', () => {
-  it.fails('A1 截断/空存档被当成「无档」：卡片都不留一张，构造期就把原文件覆盖成空白档', () => {
-    // 风险链：persist() 直接 writeFileSync 目标文件（state.ts:336，无 tmp+rename），
-    // 崩在写中途 / 磁盘满就留下半写 JSON；下次启动 loadJson 把解析异常吞成 fallback（state.ts:37-39），
-    // 构造函数走「无存档」分支（state.ts:150-152），随后 runMigrations→migrateWorldCoords 的
-    // this.persist()（state.ts:201）立刻把空白档写回同一个路径 —— 现场被销毁，无可回溯。
-    // 期望：加载失败必须显式失败（或至少保留原文件 + 明确告警），不能静默重建并覆盖。
-    const dirTrunc = tmpDir('truncated');
-    const halfJson = '{"version":5,"datas":[{"key":"knapData_100001","val":{"props":[{"id":1,"num":999999}]}}';
-    writeSave(dirTrunc, halfJson);
-    mkState(dirTrunc); // 不应静默重建
-    expect(readFileSync(saveFileOf(dirTrunc), 'utf8')).toBe(halfJson);
+  it('A1 截断/空/乱码存档不再被当成「无档」覆盖：隔离取证 + 从 .bak 恢复，原坏档保留', () => {
+    // P0-5 修复：加载前严格校验；坏档隔离取证后从最近备份恢复，绝无「静默重建并覆盖」。
+    const dir = tmpDir('truncated');
+    const st = mkState(dir);
+    st.playersDb.set('ua', new Map<string, unknown>([['knapData', { props: [{ id: 1, num: 777 }] }]]));
+    st.persist(); st.persist(); // 第二次 persist 把上一版留成 world.json.bak
+    const good = readDoc(dir);
+    expect(good.datas.some(d => d.key === 'knapData_ua')).toBe(true);
 
-    const dirEmpty = tmpDir('empty');
-    writeSave(dirEmpty, '');
-    mkState(dirEmpty);
-    expect(readFileSync(saveFileOf(dirEmpty), 'utf8')).toBe('');
+    const corruptFileNames = () => readdirSync(join(dir, `slot${SLOT}`)).filter(f => f.startsWith('world.json.corrupt-'));
+    const corruptWith = (raw: string) => {
+      writeSave(dir, raw);        // 故意弄坏主档
+      mkState(dir);               // 重启：隔离取证 + 从 .bak 恢复
+      const now = readDoc(dir);   // 主档已被恢复内容替换
+      expect(now.datas.some(d => d.key === 'knapData_ua')).toBe(true);
+      // 恢复后重铺 .bak（writeAtomic 会把当前主档留成 .bak），供下一次演练
+      const st2 = mkState(dir);
+      st2.persist(); st2.persist();
+      return corruptFileNames().length;
+    };
+
+    // 演练 1：截断的 JSON
+    expect(corruptWith('{"version":5,"datas":[{"key":"knapData_100001","val":{"props":[{"id":1,"num":999999}]}}')).toBe(1);
+    // 演练 2：空文件
+    expect(corruptWith('')).toBe(2);
+    // 演练 3：乱码（非 JSON）
+    expect(corruptWith('this is not json {{{')).toBe(3);
+    // 演练 4：结构异常（datas 非数组）
+    expect(corruptWith(JSON.stringify({ version: 5, datas: { mapData: { w: 1 } } }))).toBe(4);
+
+    // 演练 5：无任何备份时的兜底 —— 坏档保持原位绝不静默覆盖，新档暂存 .boot-new
+    const dirB = tmpDir('truncated-nobak');
+    writeSave(dirB, '{"version":5,"datas":[{"key":"knapData_100001","val":');
+    const stB = mkState(dirB);
+    stB.persist(); // 触发首次落盘：走 .boot-new 暂存分支
+    expect(readFileSync(saveFileOf(dirB), 'utf8'))
+      .toBe('{"version":5,"datas":[{"key":"knapData_100001","val":'); // 原文件未被覆盖
+    expect(existsSync(saveFileOf(dirB) + '.boot-new')).toBe(true);   // 新档暂存待人工处置
   });
 
-  it.fails('A2 datas 不是数组、或含 null 项时构造直接抛异常：结构异常的存档无法降级启动', () => {
+  it('A2 datas 不是数组、或含 null 项时不再抛异常：结构异常走隔离恢复而非崩溃', () => {
     const dirBadMap = tmpDir('datas-object');
     writeSave(dirBadMap, { version: 5, datas: { mapData: { w: 1 } } });
     const dirNull = tmpDir('datas-null');
     writeSave(dirNull, { version: 5, datas: [null] });
 
-    // 非法 JSON 走「静默降级」，结构非法却崩 —— 两条降级路径不一致
+    // 非法 JSON 走隔离恢复，结构非法同样降级 —— 两条路径一致，不再崩构造
     expect(() => mkState(dirBadMap)).not.toThrow();
     expect(() => mkState(dirNull)).not.toThrow();
+    // 结构异常的档被隔离取证（而不是被当成无档重建）
+    expect(readdirSync(join(dirBadMap, `slot${SLOT}`)).some(f => f.startsWith('world.json.corrupt-'))).toBe(true);
   });
 
-  it.fails('A3 NaN/Infinity 经 JSON 往返变成 null：坏数值被洗成占位符且无人报错', () => {
-    // state.ts:336 JSON.stringify：NaN -> null；apply.ts:65 之类 Number(undefined) 就会产生 NaN，
-    // 于是「事件回放出的坏值」落盘后变成 null，再读回来 Number(null)=0 —— 坐标/时间静默归零。
+  it('A3 NaN/Infinity 落盘前清洗归零并告警：不再被 JSON 洗成 null 静默归零', () => {
     const dir = tmpDir('nan');
     const st = mkState(dir);
     st.world.set('plantData', { datas: [{ sceneType: 2, plants: [{ uId: 1, x: NaN, y: 5, growDay: 0 }] }] });
@@ -110,14 +134,10 @@ describe('A. 存档文件异常形态的降级', () => {
     expect(readFileSync(saveFileOf(dir), 'utf8')).not.toContain('null');
     const st2 = mkState(dir);
     const plant = (st2.world.get('plantData') as { datas: Array<{ plants: Array<{ x: unknown }> }> }).datas[0].plants[0];
-    expect(Number.isFinite(plant.x)).toBe(true);
+    expect(Number.isFinite(plant.x)).toBe(true); // 读回是有限值（0），不是 NaN/null
   });
 
-  it.fails('A4 uid 含下划线时存档键编码不是单射：整份玩家数据重启后挂到别人桶上', () => {
-    // bucketOf 用 lastIndexOf('_')(state.ts:44)，persist 用 `${name}_${uid}` 拼键(state.ts:335)，
-    // importSave 用 key.slice(name.length+1) 还原 uid(state.ts:179)。
-    // uid='a_b' 时写出 'knapData_a_b'，读回被切成 name='knapData_a' + uid='b' —— 原位玩家整体丢档。
-    // 可达性：游客 uid 由客户端自报且未校验（src/gateway/ws.ts:461）。
+  it('A4 uid 含下划线时存档键编码单射：整份玩家数据重启后仍归原主', () => {
     const dir = tmpDir('uid-underscore');
     const st = mkState(dir);
     st.playersDb.set('a_b', new Map<string, unknown>([['knapData', { props: [{ id: 1, num: 31337 }] }]]));
@@ -125,6 +145,9 @@ describe('A. 存档文件异常形态的降级', () => {
 
     const st2 = mkState(dir);
     expect(st2.playersDb.get('a_b')?.get('knapData')).toEqual({ props: [{ id: 1, num: 31337 }] });
+    // 编码可读回：写出去的是转义键，读回来还原同一个 uid
+    const doc = readDoc(dir);
+    expect(doc.datas.some(d => d.key === 'knapData_a__b')).toBe(true);
   });
 });
 
@@ -133,9 +156,10 @@ describe('A. 存档文件异常形态的降级', () => {
 // ============================================================
 
 describe('B. 存档版本与迁移', () => {
-  it.fails('B1 高版本存档被降级打开：一次 persist 就永久删掉未知桶并把版本号写回旧版', () => {
-    // 场景：回滚部署 / 灰度集群里旧进程打开新档。importSave 把未注册的无主键丢弃(state.ts:186)，
-    // runMigrations 无条件写 SAVE_VERSION_KEY=SAVE_VERSION(save-version.ts:89) —— 高于本版也照写。
+  it('B1 高版本存档不被降级打开：未知桶保留、版本号不回退（一次 persist 不删数据）', () => {
+    // P0-5 修复：doc.version > SAVE_VERSION 时拒绝迁移、globals 记原版本、
+    // 未知无主键原样留在 world，persist 按原版本写回 —— 回滚部署/灰度旧进程
+    // 打开新档不再永久删掉未知桶。
     const dir = tmpDir('future-version');
     writeSave(dir, {
       version: 9,
@@ -146,17 +170,14 @@ describe('B. 存档版本与迁移', () => {
       ],
     });
     const st = mkState(dir);
-    // 打开高版本档后版本号必须保持不变；实际被无条件改写成 SAVE_VERSION
-    expect(saveVersionOf(st)).toBe(9);
-    st.persist();                              // 任意一次落盘（ws save / 定时持久化）就落定丢失
+    expect(saveVersionOf(st)).toBe(9);                   // 状态知道自己是 v9
+    st.persist();                                         // 任意一次落盘都不落定丢失
     const doc = readDoc(dir);
     expect(doc.datas.some(d => d.key === 'brandNewBucketData')).toBe(true);
     expect(doc.version).toBe(9);
   });
 
-  it.fails('B2 迁移全部被 flag 跳过时版本号永不落盘：文档承诺「只回写版本号」但实现不写', () => {
-    // save-version.ts:89 设置 globals；save-version.ts:90-93 只有 applied.length 才 persist。
-    // 于是「flag 齐全但没有 afSaveVersion」的历史档永远停在旧版本号，每次重启重复评估迁移。
+  it('B2 迁移全被 flag 跳过时版本号也落盘：文档承诺「只回写版本号」现已兑现', () => {
     const dir = tmpDir('flag-only');
     writeSave(dir, { version: 4, datas: MIGRATIONS.map(m => ({ key: m.flag, val: { val: 1 } })) });
     mkState(dir);
@@ -165,9 +186,9 @@ describe('B. 存档版本与迁移', () => {
     expect(doc.version).toBe(SAVE_VERSION);
   });
 
-  it.fails('B3 migratePlantBucket 缺村庄桶时作物留在旧桶但 flag 已置位：永久无法重试', () => {
-    // state.ts:218 `if (home && vil && ...)` —— 卖空/新建的档里 plantData 可能只有 sceneType 1；
-    // 此时一株都不搬，却照样 state.globals.set(PLANT_BUCKET_KEY)（state.ts:238）→ 迁移永不重跑。
+  it('B3 缺村庄桶时先建桶再搬作物：作物不再永久搁浅在旧桶（桶自动创建）', () => {
+    // P0-5 修复：migratePlantBucket 遇到「只有 HOME_MAP 桶」的档会先创建村庄桶再搬 ——
+    // 旧实现因 `home && vil` 短路一株不搬，作物永久搁浅（KNOWN-BUGS B3）。
     const dir = tmpDir('plantbucket');
     const st = mkState(dir);
     st.world.set('plantData', { datas: [{ sceneType: 1, plants: [{ uId: 5, plantId: 1, x: 1, y: 2, farmType: 1, growDay: 0, sownAt: 1 }] }] });
@@ -175,14 +196,12 @@ describe('B. 存档版本与迁移', () => {
 
     const datas = (st.world.get('plantData') as { datas: Array<{ sceneType: number; plants: unknown[] }> }).datas;
     const village = datas.find(d => d.sceneType === 2);
-    // 关键：一株都没搬成，就不该置幂等标志（置了就永远不会再试）
-    expect(st.globals.get('afPlantBucketVillage')).toBeUndefined();
-    expect(village?.plants.length).toBe(1);          // 玩家作物应搬到村庄桶
+    const home = datas.find(d => d.sceneType === 1);
+    expect(village?.plants.length).toBe(1);   // 玩家作物搬进（本次新建的）村庄桶
+    expect(home?.plants.length).toBe(0);      // 旧桶清空，不再搁浅
   });
 
-  it.fails('B4 repairStrayBuckets 用幽灵桶里的旧值覆盖 world 已修复的新值', () => {
-    // state.ts:258 `this.world.set(name, val)` 无条件覆盖：幽灵桶是历史残留，
-    // 只要它在场（旧档、二次修复），就会把正在用的新数据顶掉 —— 又是一次静默回退。
+  it('B4 repairStrayBuckets 不再用幽灵桶旧值覆盖 world 已修复的新值', () => {
     const dir = tmpDir('stray-overwrite');
     const st = mkState(dir);
     st.world.set('fitnessData', { u1: { stamina: 99 } });          // 现行权威值
@@ -192,10 +211,9 @@ describe('B. 存档版本与迁移', () => {
     expect(st.world.get('fitnessData')).toEqual({ u1: { stamina: 99 } });
   });
 
-  it.fails('B5 版本号被回退时迁移会重放：已迁移存档的坐标再位移一次（10 -> 24）', () => {
-    // 幂等只靠 globals flag（save-version.ts:82-83），迁移本身没有「已位移」的内容标记；
-    // flag/版本号一旦丢失或被改写（save-guard 允许客户端写这两个键，见 C1），
-    // migrateWorldCoords（state.ts:197-199）就会对同一批坐标再 +farmLeft。
+  it('B5 版本号被回退时迁移不重放：内容幂等标记挡住坐标二次位移', () => {
+    // P0-5 修复：migrateWorldCoords 记内容标记 afCoordShift{by: farmLeft}，
+    // flag/版本号被回退也重放不了（坐标 10 不会变 24）。
     const dir = tmpDir('replay-coords');
     const st = mkState(dir);
     st.world.set('plantData', { datas: [{ sceneType: 2, plants: [{ uId: 1, x: 10, y: 20, farmType: 1 }] }] });
@@ -246,18 +264,18 @@ describe('C. save-guard 拦截边界', () => {
     expect(allowed).toEqual([]);
   });
 
-  it.fails('C3 超大值按字符数而非字节判定：900KB 的中文值通过 512KB「字节」上限', () => {
-    // save-guard.ts:141 `JSON.stringify(incoming ?? null)?.length` —— UTF-16 码元数，
-    // 与 maxValueBytes 的「字节」语义差 3 倍（CJK）。8MB 帧上限内可塞进 ~2.6MB 真字节。
+  it('C3 超大值按 UTF-8 字节判定：900KB 中文不再通过 512KB「字节」上限', () => {
+    // P0-5 修复：JSON.stringify(...).length 是 UTF-16 码元数，与「字节」语义差 3 倍（CJK）。
     const big = '啊'.repeat(300_000);                       // 300k 字符 = 900k 字节
     expect(Buffer.byteLength(JSON.stringify(big), 'utf8')).toBeGreaterThan(DEFAULT_LIMITS.maxValueBytes);
     const v = guardSaveKey('settingData', 'player', big, undefined, DEFAULT_LIMITS, {});
     expect(v.allow).toBe(false);
+    expect(v.reason).toBe('oversized');
   });
 
-  it.fails('C4 瞬移拦截后缓存被写入作弊坐标：同一坐标重发即放行（两步绕过）', () => {
-    // save-guard.ts:201 先 set 缓存再判距离（save-guard.ts:204-216）：被拒的坐标成了下一次的比较基准，
-    // 于是「发一次 4000px（拒）→ 再发同一坐标（距 0，放行）」即可瞬移。
+  it('C4 瞬移拦截后缓存不被写入作弊坐标：同一坐标重发仍然被拦', () => {
+    // P0-5 修复：缓存只记放行的权威坐标；被拒的坐标不进缓存，
+    // 「发一次 4000px（拒）→ 再发同一坐标（距 0，放行）」两步绕过失效。
     const pos = (x: number) => ({ playerPos: { x, y: 0 }, sceneType: 1 });
     const t = 1_000;
     expect(guardTeleport('u9', pos(0), t, {}).allow).toBe(true);          // 首个样本
@@ -265,6 +283,8 @@ describe('C. save-guard 拦截边界', () => {
     expect(r1.allow).toBe(false);
     const r2 = guardTeleport('u9', pos(4_000), t + 1_000, {});            // 同一作弊坐标再来一次
     expect(r2.allow).toBe(false);
+    // 权威坐标仍是第一个样本：从合法坐标继续小步移动不受影响
+    expect(guardTeleport('u9', pos(100), t + 1_500, {}).allow).toBe(true);
   });
 
   it('C5 回归基线：服务端专属桶/未注册键/金币超限拒写，trusted 逃生阀放行', () => {
@@ -287,10 +307,9 @@ describe('C. save-guard 拦截边界', () => {
 // ============================================================
 
 describe('D. 事件日志与回放', () => {
-  it.fails('D1 同库两个 EventLog 实例：append 返回的 seq 与落库 seq 不一致（事件重号）', () => {
-    // events.ts:124-126 seq 由内存 lastSeq+1 推算，而表是 AUTOINCREMENT（db.ts:27），
-    // 返回的 seq 只是「我以为的」—— 第二个写入者拿到重号，依赖 ev.seq 的
-    // 快照边界（events.ts:128）、监听器（events.ts:132）、回放游标全部错位。
+  it('D1 同库两个 EventLog 实例：append 返回的 seq 与落库 seq 一致且无重号', () => {
+    // P0-5 修复：seq 以落库为准（SELECT ... WHERE rowid = ?），
+    // 第二个写入者拿到的 seq 与落库一致，读取侧连续无洞。
     const dir = tmpDir('ev-twowriter');
     const db = openDb(join(dir, 'events.db'));
     const st = mkState(dir);
@@ -309,9 +328,9 @@ describe('D. 事件日志与回放', () => {
     db.close();
   });
 
-  it.fails('D2 EventSchemas 从未接入 append：畸形事件入库，回放把字段洗成 null', () => {
-    // events.ts:24-78 的 zod 注册表全库无引用（只定义不校验），applyEvent 又直接
-    // Number(p.sownAt)（apply.ts:76）→ undefined 变 NaN → 落盘成 null（见 A4）。
+  it('D2 事件载荷接 schema 校验 + 部分更新：畸形事件不再把既有值洗成 null', () => {
+    // P0-5 修复：append 用 EventSchemas 校验（不合 schema 告警留痕），
+    // applyEvent 的 crop.watered 改部分更新 —— 缺字段不覆盖既有值。
     const dir = tmpDir('ev-malformed');
     const db = openDb(join(dir, 'events.db'));
     const st = mkState(dir);
@@ -359,24 +378,22 @@ describe('D. 事件日志与回放', () => {
     db.close();
   });
 
-  it.fails('D5 structuredHash 对 Map 插入顺序敏感：同一逻辑状态给出不同哈希（回放误报/掩盖）', () => {
-    // apply.ts:237-241 把 playersDb 拍成数组交给 canonicalJson；sortKeys 只排对象键
-    // （rng.ts sortKeys 对数组只做 map，不排序）→ 数组顺序进哈希。
-    // 线上：live 按 join 顺序，回放按「首个事件」顺序（apply.ts:16-20 ensurePlayer 追加）→ 会假警报。
+  it('D5 structuredHash 与玩家 Map 插入顺序无关：同一逻辑状态同一哈希', () => {
+    // P0-5 修复：players 域按 uid 排序 —— 线上按 join 顺序、回放按事件顺序，
+    // 不再产生假警报（也不掩盖真分歧）。每个顺序用独立目录（同进程锁只挡跨进程）。
     const dir = tmpDir('hash-order');
     const mk = (order: string[]) => {
-      const s = mkState(dir);
+      const d = tmpDir('hash-order');
+      const s = mkState(d);
       for (const uid of order) s.playersDb.set(uid, new Map<string, unknown>([['afTasks', { list: {}, done: {} }]]));
       return s;
     };
     expect(structuredHash(mk(['u1', 'u2']))).toBe(structuredHash(mk(['u2', 'u1'])));
   });
 
-  it.fails('D6 玩家入村不入事件流：主角模板克隆出的 afTasks 进了结构化哈希，回放永远重建不出来', () => {
-    // structuredHash 明确把 afTasks 当「事件拥有域」收进哈希（apply.ts:234-236），
-    // 但新玩家入村的 afTasks 来自 heroTemplate 克隆（state.ts:284-286），
-    // 这条路径既不产生事件也没有 apply 分支 → 快照之后入村的玩家会让 verifyReplay 永久漂移，
-    // 一致性门退化成「只告警」（app.ts:169-170），真分歧与噪声无法区分。
+  it('D6 入村克隆的空壳 afTasks 不入哈希：回放不再永久漂移', () => {
+    // P0-5 修复：afTasks 只有「有内容」的才进结构化哈希 —— 入村克隆的空壳
+    // （{list:{},done:{}}）不入，真正的内容变化全部走 task.chain/task.progress 事件。
     const dir = tmpDir('join-drift');
     const seed = join(dir, 'seed.json');
     writeFileSync(seed, JSON.stringify({
@@ -387,7 +404,7 @@ describe('D. 事件日志与回放', () => {
       ],
     }));
     const live = new WorldState({ ...optsFor(dir), seedFile: seed });
-    live.ensurePlayerData('u9'); // 新玩家入村（无事件）
+    live.ensurePlayerData('u9'); // 新玩家入村（无事件，克隆出空壳 afTasks）
     expect(live.playersDb.get('u9')?.has('afTasks')).toBe(true);
 
     const rebuilt = rebuildState(null, [], optsFor(dir), new Tables(dir));
@@ -419,19 +436,29 @@ describe('E. 落盘并发与耐久性', () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it.fails('E2 同一 slot 被两个进程打开：后写覆盖前写，先前的玩家数据静默消失（无单写者互斥）', () => {
-    // persist() 全量重建 datas 后整文件覆盖（state.ts:329-341），没有 lockfile / 版本戳 / 合并。
+  it('E2 同一 slot 被两个进程打开：第二个进程启动被拒（单实例锁，跨进程实测）', async () => {
+    // P0-5 修复：slot 目录内 .af-instance.lock —— 真实起一个子进程持有锁，
+    // 父进程再构造同一 slot 必须被拒（后写覆盖前写的静默丢档路径被物理封死）。
     const dir = tmpDir('two-writers');
-    // 两个实例必须先都完成加载（模拟两个进程并行在线），再各自写入
-    const a = mkState(dir);
-    const b = mkState(dir);
-    a.playersDb.set('ua', new Map<string, unknown>([['knapData', { props: [{ id: 1, num: 1 }] }]]));
-    a.persist();
-    // b 手里是 a 落盘前的旧快照，它的整文件覆盖会连 ua 一起抹掉
-    b.playersDb.set('ub', new Map<string, unknown>([['knapData', { props: [{ id: 1, num: 2 }] }]]));
-    b.persist();
-    const c = mkState(dir);
-    expect([...c.playersDb.keys()].sort()).toEqual(['ua', 'ub']);
+    const stateTs = fileURLToPath(new URL('../../src/persistence/state.ts', import.meta.url));
+    const marker = join(dir, 'child-ready');
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      const { pathToFileURL } = await import('node:url');
+      const { WorldState } = await import(pathToFileURL(${JSON.stringify(stateTs)}).href);
+      new WorldState({ savesDir: ${JSON.stringify(dir)}, seedFile: '', slot: ${SLOT}, farmLeft: 14, spawns: null, growDayMs: 600000 });
+      const { writeFileSync } = await import('node:fs');
+      writeFileSync(${JSON.stringify(marker)}, 'ready');
+      await new Promise(r => setTimeout(r, 1500));
+    `], { stdio: 'ignore' });
+    try {
+      // 等子进程持锁
+      for (let i = 0; i < 100 && !existsSync(marker); i++) await new Promise(r => setTimeout(r, 50));
+      expect(existsSync(marker)).toBe(true);
+      expect(() => mkState(dir)).toThrow(/另一进程占用/); // 父进程被拒
+      expect(existsSync(join(dir, `slot${SLOT}`, '.af-instance.lock'))).toBe(true);
+    } finally {
+      child.kill();
+    }
   });
 
   it('E3 幽灵桶 uid="" 能落盘但重启即被丢弃：写读不对称', () => {

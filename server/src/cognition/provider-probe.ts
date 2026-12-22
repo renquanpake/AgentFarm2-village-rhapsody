@@ -16,6 +16,16 @@ export interface ProbeResult {
 
 const PROMPT = '回复两个字：好的';
 
+/** 响应体脱敏：provider 401 报错体常把 Key 原样回显（"Incorrect API key provided: sk-xxx"），
+ *  detail 若原样透传就把玩家 Key 抖给前端。常见凭据形状一律打码后再截断。 */
+function redactBody(body: string): string {
+  return String(body || '')
+    .replace(/sk-[A-Za-z0-9_-]{6,}/gi, 'sk-***')
+    .replace(/Bearer\s+[A-Za-z0-9_.\-]{8,}/gi, 'Bearer ***')
+    .replace(/(api[_-]?key|key|access[_-]?token|token)\s*[:=]\s*["']?[A-Za-z0-9_.\-]{8,}/gi, '$1=***')
+    .replace(/[A-Za-z0-9]{32,}/g, '***'); // 超长裸 token 一并打码
+}
+
 /** 直接向 OpenAI 兼容端点发一次极小请求，翻译失败原因 */
 export async function probeProvider(url: string, key: string, model: string): Promise<ProbeResult> {
   const u = String(url || '').trim();
@@ -48,7 +58,7 @@ export async function probeProvider(url: string, key: string, model: string): Pr
       log.write('info', 'provider-probe', '连通性通过', { model: m, latencyMs });
       return { ok: true, msg: '连接成功，托管可以用这个模型', detail: `模型回话：「${String(text).slice(0, 20)}」`, latencyMs };
     }
-    const body = (await res.text().catch(() => '')).slice(0, 300);
+    const body = redactBody((await res.text().catch(() => '')).slice(0, 300));
     return { ok: false, ...(await explain(res.status, body)), latencyMs };
   } catch (e) {
     const err = e instanceof Error ? e.message : String(e);
@@ -61,7 +71,7 @@ export async function probeProvider(url: string, key: string, model: string): Pr
   }
 }
 
-/** 把 HTTP 状态翻译成玩家能照做的提示 */
+/** 把 HTTP 状态翻译成玩家能照做的提示（body 已过 redactBody，不含任何凭据） */
 async function explain(status: number, body: string): Promise<{ msg: string; detail: string }> {
   const short = body.replace(/\s+/g, ' ').slice(0, 160);
   if (status === 401 || status === 403) {

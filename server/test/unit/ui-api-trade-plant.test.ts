@@ -143,8 +143,10 @@ describe('§7 播种落在别人地里：合并明细与回执依据', () => {
   });
 });
 
-describe('§7 ws.ts 接线（源码级：防止只改数据层、忘了回执出口）', () => {
-  const src = fs.readFileSync(path.resolve(process.cwd(), 'src/gateway/ws.ts'), 'utf8');
+describe('§7 ws.ts + act-service.ts 接线（源码级：防止只改数据层、忘了回执出口）', () => {
+  // P0-2b：农事五动作执行体（含 publish/拒绝回执文案）迁至 act-service.ts，save 分支仍在 ws.ts
+  const src = fs.readFileSync(path.resolve(process.cwd(), 'src/gateway/ws.ts'), 'utf8')
+    + fs.readFileSync(path.resolve(process.cwd(), 'src/world/act-service.ts'), 'utf8');
 
   it('save 分支给发送者本人发 act_result/plant 拒绝回执', () => {
     expect(src).toContain("t: 'act_result', action: 'plant', ok: false");

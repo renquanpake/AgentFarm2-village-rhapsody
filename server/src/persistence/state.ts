@@ -1,6 +1,9 @@
 // persistence/state.ts —— 世界状态容器 + 存档桶路由 + 存档位（slot）管理
 // 等价 legacy afserver.mjs 的 world/globals/playersDb/bucketOf/persist/switch-slot 段。
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+// P0-5 存档安全：加载前严格校验（坏档隔离取证 + 备份恢复，绝不静默覆盖）、
+// 原子写（tmp+rename + .bak 留底）、单实例锁（同目录第二进程拒绝启动）。
+import { readFileSync, writeFileSync, existsSync, mkdirSync, renameSync, copyFileSync, readdirSync, statSync } from 'node:fs';
+import path from 'node:path';
 import type WebSocket from 'ws';
 import type {
   BucketKind, OnlinePlayer, AgentPos, SaveDoc, SpawnDef, SocialPair,
@@ -8,6 +11,7 @@ import type {
 import { slotPaths, DATA_DIR } from '../config.ts';
 import { log } from '../logging.ts';
 import { runMigrations, saveVersionOf, SAVE_VERSION, SAVE_VERSION_KEY } from './save-version.ts';
+import { acquireSlotLock } from './instance-lock.ts';
 export { SAVE_VERSION, SAVE_VERSION_KEY, saveVersionOf };
 
 // livestockData/sprinklerData 是 world 桶（farm.ts:57、livestock.ts:3 明示），
@@ -31,21 +35,135 @@ export const GLOBAL_KEYS = new Set([
   'audioData', 'gameData', 'afSpawnCount', 'afCoordMigrated', 'afPlantBucketVillage', 'afStrayBucketRepaired',
   'afDayAnchor', 'afLastGameDay', 'afLastStorm', 'afSaveVersion', 'afPlayerIdx', 'afCardAssign',
   'afPersonaDrift', 'afOwnerBackfilled',
+  // P0-5：坐标迁移的内容标记（{by: farmLeft}）—— 让 migrateWorldCoords 对「标志被回退」
+  // 也幂等：重放不得二次位移（见 KNOWN-BUGS B5）。客户端 save 拒写（save-guard 黑名单）。
+  'afCoordShift',
 ]);
 
 const SEED_PLAYER_UID = '100001';
 const MIGRATED_KEY = 'afCoordMigrated';
 const PLANT_BUCKET_KEY = 'afPlantBucketVillage';
 const STRAY_BUCKET_KEY = 'afStrayBucketRepaired';
+/** 坐标迁移的内容幂等标记（P0-5/B5）：{by: farmLeft}，重放不得二次位移 */
+const COORD_SHIFT_KEY = 'afCoordShift';
 
 export function loadJson<T>(p: string, fallback: T): T {
   try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return fallback; }
 }
 
+// ============================================================
+// P0-5 存档安全：严格加载 / 隔离取证 / 备份恢复 / 原子写 / 坏数值清洗
+// ============================================================
+
+export type SaveLoadReason = 'missing' | 'empty' | 'invalid-json' | 'bad-structure';
+
+/** 严格加载存档：区分「无档」与「坏档」（后者绝不能当无档覆盖） */
+export function loadSaveDocStrict(p: string): { ok: true; doc: SaveDoc } | { ok: false; reason: SaveLoadReason } {
+  if (!existsSync(p)) return { ok: false, reason: 'missing' };
+  let raw: string;
+  try { raw = readFileSync(p, 'utf8'); } catch { return { ok: false, reason: 'invalid-json' }; }
+  if (!raw.trim()) return { ok: false, reason: 'empty' };
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { return { ok: false, reason: 'invalid-json' }; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { ok: false, reason: 'bad-structure' };
+  const doc = parsed as SaveDoc;
+  if (!Array.isArray(doc.datas)) return { ok: false, reason: 'bad-structure' };
+  for (const d of doc.datas) {
+    if (!d || typeof d !== 'object' || typeof (d as { key?: unknown }).key !== 'string') return { ok: false, reason: 'bad-structure' };
+  }
+  return { ok: true, doc };
+}
+
+/** 坏档隔离：复制一份取证副本（原文件保持原位供恢复决策），返回副本路径 */
+export function quarantineSave(file: string): string | null {
+  try {
+    const dest = `${file}.corrupt-${Date.now()}`;
+    copyFileSync(file, dest);
+    return dest;
+  } catch { return null; }
+}
+
+/** 从 backups 根目录恢复最近一份该 slot 的世界存档（每日备份 slotN-<stamp>/world.json） */
+export function recoverFromBackupDirs(slot: number, backupsRoot: string): SaveDoc | null {
+  if (!existsSync(backupsRoot)) return null;
+  const prefix = `slot${slot}-`;
+  let newest = 0; let newestDir = '';
+  for (const e of readdirSync(backupsRoot)) {
+    if (!e.startsWith(prefix)) continue;
+    try {
+      const m = statSync(path.join(backupsRoot, e)).mtimeMs;
+      if (m > newest) { newest = m; newestDir = path.join(backupsRoot, e); }
+    } catch { /* ignore */ }
+  }
+  if (!newestDir) return null;
+  const r = loadSaveDocStrict(path.join(newestDir, 'world.json'));
+  return r.ok ? r.doc : null;
+}
+
+/** 玩家键 uid 段转义：'_' -> '__'，使 `${name}_${uid}` 对 uid 含下划线仍是单射（A4） */
+export function encodeUidPart(uid: string): string { return uid.replaceAll('_', '__'); }
+/** 转义还原（与 encodeUidPart 互逆） */
+export function decodeUidPart(uid: string): string { return uid.replace(/__/g, '_'); }
+
+/**
+ * 坏数值清洗（NaN/Infinity）：JSON.stringify 会把它们静默写成 null，读回来变 0 ——
+ * 坏坐标/坏时间被洗成占位符且无人知晓。落盘前归零并显式告警（P0-5）。
+ * 返回清洗掉的坏值个数。
+ */
+export function sanitizeSaveValue(value: unknown, where: string): number {
+  if (typeof value === 'number') {
+    if (Number.isFinite(value)) return 0;
+    log.write('warn', 'state', `[save] 坏数值归零：${where} = ${String(value)}（JSON 会写成 null，读回变 0）`);
+    return 1;
+  }
+  if (Array.isArray(value)) {
+    let bad = 0;
+    for (let i = 0; i < value.length; i++) {
+      const v = value[i];
+      if (typeof v === 'number' && !Number.isFinite(v)) { value[i] = 0; bad++; log.write('warn', 'state', `[save] 坏数值归零：${where}[${i}] = ${String(v)}`); }
+      else bad += sanitizeSaveValue(v, `${where}[${i}]`);
+    }
+    return bad;
+  }
+  if (value && typeof value === 'object') {
+    let bad = 0;
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (typeof v === 'number' && !Number.isFinite(v)) {
+        (value as Record<string, unknown>)[k] = 0; bad++;
+        log.write('warn', 'state', `[save] 坏数值归零：${where}.${k} = ${String(v)}`);
+      } else bad += sanitizeSaveValue(v, `${where}.${k}`);
+    }
+    return bad;
+  }
+  return 0;
+}
+
+/** 原子写：tmp 落盘后 rename 覆盖（崩溃中途不留半写 JSON）；旧档 rename 成 .bak 留底 */
+export function writeAtomic(file: string, content: string): void {
+  const tmp = file + '.tmp';
+  writeFileSync(tmp, content);
+  if (existsSync(file)) renameSync(file, file + '.bak');
+  renameSync(tmp, file);
+}
+
 /** key 形如 "name_12345" 或 "name" -> 桶路由；未注册的 key 按玩家私有处理（文档既定语义）。
- *  曾因未知 key 返回 null，导致客户端回写的未注册键进不了任何桶、被静默丢弃。 */
+ *  曾因未知 key 返回 null，导致客户端回写的未注册键进不了任何桶、被静默丢弃。
+ *  P0-5（A4）：玩家键编码改单射（uid 的 '_' 转义为 '__'，persist 侧 encodeUidPart）；
+ *  路由从右往左跳过转义序列找注册名 —— uid 含下划线时整份玩家数据不再挂到别人桶上，
+ *  旧档里未转义的历史键也按「注册名 + 余下 uid」正确归位。 */
 export function bucketOf(key: string): [BucketKind, string] {
   const i = key.lastIndexOf('_');
+  if (i > 0) {
+    for (let j = i; j > 0;) {
+      const cand = key.slice(0, j);
+      if (WORLD_KEYS.has(cand)) return ['world', cand];
+      if (PLAYER_KEYS.has(cand)) return ['player', cand];
+      if (GLOBAL_KEYS.has(cand)) return ['global', cand];
+      const k = key.lastIndexOf('_', j - 1);
+      if (k < 0) break;
+      j = k;
+    }
+  }
   const name = i > 0 ? key.slice(0, i) : key;
   if (WORLD_KEYS.has(name)) return ['world', name];
   if (PLAYER_KEYS.has(name)) return ['player', name];
@@ -64,6 +182,8 @@ export interface StateOpts {
   init?: boolean;
   /** 禁止落盘（回放/校验用的重建态：persist/schedulePersist 为 no-op，防止重建态写进生产存档） */
   noPersist?: boolean;
+  /** 备份根目录（恢复演练用；缺省 = savesDir 同级的 backups/，与 backup.ts 的落点一致） */
+  backupsDir?: string;
 }
 
 /** D1 执行确认闭环：活动路线（航点抽稀 + 盲推兜底指针 + 实际位置跟踪） */
@@ -89,6 +209,11 @@ export class WorldState {
   globals = new Map<string, unknown>();    // 全局桶
   playersDb = new Map<string, Map<string, unknown>>(); // uid -> 玩家私有桶（含在线/离线）
   online = new Map<string, OnlinePlayer>();
+
+  // P0-2b：权威状态版本号（每次成功动作 +1；player_delta 与 act_result.stateRev 同源，单调递增）
+  stateRev = 0;
+  /** 权威状态版本号 +1 并返回新值（成功动作提交前调用） */
+  bumpStateRev(): number { return ++this.stateRev; }
 
   // 出生/宅地
   spawnCount = 0;
@@ -123,6 +248,11 @@ export class WorldState {
   saveFile: string;
   slotMetaFile: string;
   dataDir: string;                       // 数据目录常量（DATA_DIR）；人设库等读卡用，不落盘
+  backupsDir: string;                    // 备份根目录（坏档恢复用）
+  /** 高于本进程支持版本的存档：拒绝降级迁移，persist 按原版本写回（B1） */
+  futureVersion: number | null = null;
+  /** 启动时什么都没加载到（无档且无备份）：首次落盘前不覆盖任何文件（A1） */
+  private suppressBootPersist = false;
   private farmLeft: number;
   private spawns: SpawnDef | null;
   private growDayMs: number;
@@ -146,14 +276,60 @@ export class WorldState {
     this.saveFile = p.saveFile;
     this.slotMetaFile = p.metaFile;
     this.dataDir = DATA_DIR;
+    this.backupsDir = opts.backupsDir || path.join(path.dirname(opts.savesDir), 'backups');
     this.noPersist = opts.noPersist === true;
 
     if (opts.init === false) return; // 快照重建：字段由调用方填充，不碰文件/迁移
 
-    // 初始化：优先本 slot 存档，否则 seed（原版存档格式，拆桶）
-    const doc = existsSync(this.saveFile) ? loadJson<SaveDoc | null>(this.saveFile, null)
-      : (existsSync(opts.seedFile) ? loadJson<SaveDoc | null>(opts.seedFile, null) : null);
+    // P0-5 单实例锁：同一数据目录第二个进程直接拒绝启动（后写覆盖前写 = 静默丢档）
+    acquireSlotLock(this.slotDir, opts.slot);
+
+    // 初始化：优先本 slot 存档，否则 seed（原版存档格式，拆桶）。
+    // 坏档（截断/空/乱码/结构错）绝不当「无档」：隔离取证 -> 从 .bak / 最近备份恢复。
+    let doc: SaveDoc | null = null;
+    let source = 'save';
+    let loadError: string | null = null;
+    let quarantined: string | null = null;
+    const primary = loadSaveDocStrict(this.saveFile);
+    const primaryReason = primary.ok ? null : primary.reason;
+    let seedBroken = false;
+    if (primary.ok) {
+      doc = primary.doc;
+    } else if (primary.reason === 'missing') {
+      const seed = loadSaveDocStrict(opts.seedFile);
+      if (seed.ok) { doc = seed.doc; source = 'seed'; }
+      else if (existsSync(opts.seedFile)) { loadError = `seed 档损坏（${seed.reason}）`; seedBroken = true; }
+      else loadError = `无存档（${primary.reason}）`;
+    } else {
+      quarantined = quarantineSave(this.saveFile);
+      loadError = `存档损坏（${primary.reason}）`;
+      const bak = loadSaveDocStrict(this.saveFile + '.bak');
+      if (bak.ok) { doc = bak.doc; source = 'backup-bak'; }
+      else {
+        const fromBackup = recoverFromBackupDirs(opts.slot, this.backupsDir);
+        if (fromBackup) { doc = fromBackup; source = 'backup-dir'; }
+      }
+    }
+    // 只有「主档/seed 损坏且恢复不到」才冻结首次落盘 —— 全新目录（无档无 seed）
+    // 是合法首启，正常写盘；坏档无备份时新档暂存 .boot-new，原坏档保持原位。
+    if (!doc && (loadError && (primaryReason !== 'missing' || seedBroken))) {
+      this.suppressBootPersist = true;
+      log.write('error', 'state', `[load] ${loadError}，且 .bak / backups 均无可用副本 —— 原文件保持原位，新档暂存 ${this.saveFile}.boot-new（运维需人工处置坏档）`);
+    } else if (loadError) {
+      log.write('error', 'state', `[load] ${loadError}，已从${source === 'backup-bak' ? '上一版 .bak' : '最近备份'}恢复；坏档取证副本：${quarantined || '（复制失败，原文件保持原位）'}`);
+    }
+
+    // 高版本档：拒绝降级打开（B1）—— 迁移整体重放会二次位移坐标、未知桶会被删；
+    // 原样保留，persist 按原版本号写回，等运维升级进程再打开。
+    // 必须在 importSave 之前判定：未知无主键要在「知道自己高版本」时才原样保留。
+    if (doc && typeof doc.version === 'number' && doc.version > SAVE_VERSION) {
+      this.futureVersion = doc.version;
+      this.globals.set(SAVE_VERSION_KEY, { val: this.futureVersion });
+    }
     if (doc) this.importSave(doc);
+    if (this.futureVersion) {
+      log.write('error', 'state', `[load] 存档版本 v${this.futureVersion} 高于本进程支持的 v${SAVE_VERSION}：拒绝降级迁移，未知桶原样保留（persist 按 v${this.futureVersion} 写回）`);
+    }
 
     // 主角初始档模板：seed 里 uid=100001 的玩家私有数据（新玩家继承主角初始状态）
     if (this.playersDb.has(SEED_PLAYER_UID)) {
@@ -165,7 +341,10 @@ export class WorldState {
 
     // N11 迁移注册表：按存档版本有序补齐（含历史上的坐标/作物桶/幽灵桶三条），
     // 幂等由各迁移自己的 global 标志保证；版本号回写 globals.afSaveVersion。
-    runMigrations(this, saveVersionOf(this, doc?.version));
+    // 高版本档（futureVersion）与「什么都没加载到」（suppressBootPersist）不跑迁移。
+    if (!this.futureVersion && !this.suppressBootPersist) {
+      runMigrations(this, saveVersionOf(this, doc?.version));
+    }
 
     this.spawnCount = Number((this.globals.get('afSpawnCount') as { val?: number } | undefined)?.val || 0);
     const idxMap = (this.globals.get('afPlayerIdx') as { val?: Record<string, number> } | undefined)?.val || {};
@@ -174,19 +353,22 @@ export class WorldState {
 
   importSave(s: SaveDoc | null | undefined): void {
     for (const d of (s?.datas || [])) {
+      if (!d || typeof d !== 'object' || typeof (d as { key?: unknown }).key !== 'string') continue; // 结构异常条目跳过
       const b = bucketOf(d.key);
       if (!b) continue;
       const [kind, name] = b;
       if (kind === 'world') this.world.set(name, d.val);
       else if (kind === 'global') this.globals.set(name, d.val);
       else {
-        const uid = d.key.slice(name.length + 1);
+        const uid = decodeUidPart(d.key.slice(name.length + 1));
         // 无 uid 后缀的键不可能是玩家私有键（persist 对私有键一律写 `${name}_${uid}`）：
         // 按注册表归位 world/global；两边都没有 = 未登记的服务端桶，打日志丢弃，
         // 杜绝落进 uid='' 幽灵桶（那会让每次重启静默丢数据且多一个假玩家）。
+        // 高版本档例外：未知无主键原样留在 world（降级打开不得删新版本数据）。
         if (!uid) {
           if (WORLD_KEYS.has(name)) this.world.set(name, d.val);
           else if (GLOBAL_KEYS.has(name)) this.globals.set(name, d.val);
+          else if (this.futureVersion) this.world.set(name, d.val);
           else log.write('warn', 'state', `[import] 未注册的无主键 ${name}，已丢弃（登记 WORLD_KEYS/GLOBAL_KEYS 或补迁移）`);
           continue;
         }
@@ -197,11 +379,19 @@ export class WorldState {
   }
 
   migrateWorldCoords(): void {
+    // P0-5（B5）内容幂等标记：迁移本身没有「已位移」的内容标记，flag/版本号一旦被回退
+    // （或丢失），重放就会对同一批坐标再 +farmLeft。标记按 farmLeft 记账，重放直接跳过。
+    const marker = this.globals.get(COORD_SHIFT_KEY) as { val?: { by?: number } } | undefined;
+    if (marker?.val?.by === this.farmLeft) {
+      log.write('info', 'state', '[migrate] 世界坐标已迁移过（内容标记 afCoordShift），跳过重放');
+      return;
+    }
     const pd = this.world.get('plantData') as { datas?: Array<{ sceneType: number; plants?: Array<{ x: number; y: number }> }> } | undefined;
     if (pd) for (const sc of (pd.datas || [])) for (const p of (sc.plants || [])) { p.x += this.farmLeft; p.y += this.farmLeft; }
     const fd = this.world.get('farmData') as { plotDatas?: Array<{ sceneType: number; plots?: Array<{ x: number; y: number }> }> } | undefined;
     if (fd) for (const sc of (fd.plotDatas || [])) for (const pl of (sc.plots || [])) { pl.x += this.farmLeft; pl.y += this.farmLeft; }
     this.globals.set(MIGRATED_KEY, { val: 1 });
+    this.globals.set(COORD_SHIFT_KEY, { val: { by: this.farmLeft, at: Date.now() } });
     this.persist();
     log.write('info', 'state', `[migrate] 世界坐标已迁移（植物/农田 +${this.farmLeft} 格）`);
   }
@@ -215,11 +405,16 @@ export class WorldState {
   migratePlantBucket(): void {
     const pd = this.world.get('plantData') as { datas?: Array<{ sceneType: number; plants?: Array<{ uId: number; farmType: number }> }> } | undefined;
     let moved = 0;
+    let vilExisted = false;
     if (pd) {
+      vilExisted = (pd.datas || []).some(d => d.sceneType === 2);
       const datas = pd.datas || [];
       const home = datas.find(d => d.sceneType === 1);
-      const vil = datas.find(d => d.sceneType === 2);
-      if (home && vil && home.plants && vil.plants) {
+      let vil = datas.find(d => d.sceneType === 2);
+      // P0-5（B3）：新建档/卖空档可能只有 sceneType 1 —— 村庄桶缺失时先创建，
+      // 否则一株都不搬却照样置幂等标志，作物永久搁浅在旧桶。
+      if (!vil) { vil = { sceneType: 2, plants: [] }; datas.push(vil); }
+      if (home && home.plants && vil.plants) {
         const crops = home.plants.filter(p => p.farmType === 1);
         if (crops.length) {
           const used = new Set(vil.plants.map(p => p.uId));
@@ -238,10 +433,12 @@ export class WorldState {
           moved = crops.length;
         }
       }
+      // 幂等标志只在「真实历史档」上置位：村庄桶原本就存在且确实搬了作物才置。
+      // 桶是我们新建的（新建档路径）不置 —— 重跑是无害 no-op，不冒「永久搁浅」风险。
+      if (moved > 0 && vilExisted) this.globals.set(PLANT_BUCKET_KEY, { val: 1 });
+      if (moved > 0) this.persist();
+      if (moved) log.write('info', 'state', `[migrate] 玩家作物桶归位 VILLAGE_MAP：${moved} 株${vilExisted ? '' : '（村庄桶为本次新建，不置幂等标志）'}`);
     }
-    this.globals.set(PLANT_BUCKET_KEY, { val: 1 });
-    this.persist();
-    log.write('info', 'state', `[migrate] 玩家作物桶归位 VILLAGE_MAP：${moved} 株`);
   }
 
   /**
@@ -308,13 +505,14 @@ export class WorldState {
     }
     let moved = 0;
     for (const [name, val] of [...stray]) {
-      if (WORLD_KEYS.has(name)) { this.world.set(name, val); moved++; }
-      else if (GLOBAL_KEYS.has(name)) { this.globals.set(name, val); moved++; }
+      // P0-5（B4）：幽灵桶是历史残留，绝不用旧值覆盖 world/globals 里已修复的新值
+      if (WORLD_KEYS.has(name) && !this.world.has(name)) { this.world.set(name, val); moved++; }
+      else if (GLOBAL_KEYS.has(name) && !this.globals.has(name)) { this.globals.set(name, val); moved++; }
     }
     this.playersDb.delete('');
     this.globals.set(STRAY_BUCKET_KEY, { val: 1 });
     this.persist();
-      if (moved) log.write('info', 'state', `[migrate] 幽灵桶数据归位 ${moved} 项（未注册键曾致重启丢失）`);
+    if (moved) log.write('info', 'state', `[migrate] 幽灵桶数据归位 ${moved} 项（未注册键曾致重启丢失）`);
   }
 
   /** 出生点表：新玩家按加入顺序分配到村扩展区宅基地 */
@@ -381,16 +579,34 @@ export class WorldState {
   // ---------- 落盘 ----------
   persist(): void {
     if (this.noPersist) return; // 重建态绝不写盘
+    // P0-5：坏档无备份被冻结启动 —— 新档暂存 .boot-new，原坏档保持原位，
+    // 绝不静默覆盖（首次落盘即销毁现场是 A1 的事故链）
+    if (this.suppressBootPersist) {
+      this.suppressBootPersist = false;
+      const datas: Array<{ key: string; val: unknown }> = [];
+      for (const [name, val] of this.world) datas.push({ key: name, val });
+      for (const [name, val] of this.globals) datas.push({ key: name, val });
+      for (const [uid, m] of this.playersDb) for (const [name, val] of m) datas.push({ key: `${name}_${encodeUidPart(uid)}`, val });
+      writeAtomic(this.saveFile + '.boot-new', JSON.stringify({ version: SAVE_VERSION, datas }, null, 1));
+      log.write('error', 'state', `[save] 坏档未处置：本次状态已暂存 ${this.saveFile}.boot-new（原文件未动；人工比对后替换 world.json 再重启）`);
+      return;
+    }
     mkdirSync(this.slotDir, { recursive: true });
     const datas: Array<{ key: string; val: unknown }> = [];
     for (const [name, val] of this.world) datas.push({ key: name, val });
     for (const [name, val] of this.globals) datas.push({ key: name, val });
-    for (const [uid, m] of this.playersDb) for (const [name, val] of m) datas.push({ key: `${name}_${uid}`, val });
-    writeFileSync(this.saveFile, JSON.stringify({ version: SAVE_VERSION, datas }, null, 1));
+    for (const [uid, m] of this.playersDb) for (const [name, val] of m) datas.push({ key: `${name}_${encodeUidPart(uid)}`, val });
+    // 坏数值（NaN/Infinity）清洗：JSON 会静默写成 null，读回变 0 —— 落盘前归零并告警
+    let bad = 0;
+    for (const d of datas) bad += sanitizeSaveValue(d.val, d.key);
+    if (bad) log.write('warn', 'state', `[save] 本次落盘清洗了 ${bad} 个坏数值（NaN/Infinity 归零）`);
+    // 原子写：tmp 落盘 -> 旧档留 .bak -> rename 覆盖（崩溃中途不留半写 JSON，P0-5）
+    // 版本号：高版本档（futureVersion）按原版本写回，绝不降级（B1）
+    writeAtomic(this.saveFile, JSON.stringify({ version: this.futureVersion ?? SAVE_VERSION, datas }, null, 1));
     const meta = loadJson<{ lastPlayed?: number; createdAt?: number }>(this.slotMetaFile, {});
     meta.lastPlayed = Date.now();
     meta.createdAt = meta.createdAt || Date.now();
-    writeFileSync(this.slotMetaFile, JSON.stringify(meta, null, 1));
+    writeAtomic(this.slotMetaFile, JSON.stringify(meta, null, 1));
   }
 
   /** save 等高频写操作走 500ms 防抖合并落盘 */

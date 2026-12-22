@@ -2,9 +2,10 @@
 import type { App } from '../app.ts';
 import type { WorldState } from '../persistence/state.ts';
 import {
-  worldPlants, worldPlots, worldSprinklers, growPlants, plantAtWorld, cropAtWorld, treeOf,
-  soilAt, waterAt, plotAt, WORLD_SCENE_TYPE,
+  worldPlants, worldPlots, worldSprinklers, growPlants, treeOf, allWorldCrops,
+  soilAt, waterAt, WORLD_SCENE_TYPE,
 } from '../world/farm.ts';
+import type { PlantRec } from '../types.ts';
 import { PLANT_CROPS, SPRINKLER_RANGE } from '../world/tables.ts';
 import { favBetween, dmUnlockedList } from '../world/social.ts';
 import { attitudeOf } from '../world/social-facts.ts';
@@ -17,7 +18,7 @@ import { recapView } from '../world/agent-log.ts';
 import { agentMailOf, asksOf } from '../world/agent-mail.ts';
 import { seasonEventsView } from '../world/season-events.ts';
 import { currentGameDay, weatherOf } from '../world/calendar.ts';
-import { buildDailyHabits, loadPersonas } from '../world/habits.ts';
+import { buildDailyHabits, loadPersonas, agentDisplayName } from '../world/habits.ts';
 import { municipalOf, municipalContext, villageNavOf, buildingTargetOf, type Building } from '../navigation/municipal.ts';
 import { chopReachable } from '../navigation/reloc.ts';
 
@@ -101,17 +102,12 @@ export function observeState(app: App, uid: string, username: string, nick: stri
   // 落在阻挡/水面/树丛格上的树、四周被墙围死的树恒被 target-blocked/no-stand 拒 —— 永不可执行的假目标，不下发。
   const villageNav = inVillage ? villageNavOf(app) : null;
 
-  // 周围植物（3 格内）：玩家/Agent 种的作物 + 可砍的树
-  const plantsNear = !inVillage ? [] : growPlants(state)
-    .filter(p => (p.farmType === 1 || treeOf(p)) && Math.abs(p.x - gx) <= 3 && Math.abs(p.y - gy) <= 3)
-    .map(p => {
-      const crop = tables.cropOf(p.plantId);
-      return {
-        gx: p.x, gy: p.y, px: p.x * 100 + 50, py: p.y * 100 + 50, plantId: p.plantId,
-        kind: treeOf(p) ? `树(${p.hp}HP)` : (crop ? `${crop.name}${(p.growDay ?? 0) >= crop.days ? '(成熟可收)' : `(${p.growDay ?? 0}/${crop.days}天)`}` : '植物'),
-        hp: p.hp,
-      };
-    });
+  // 周围作物（3 格内）：所有权威来源的作物（Agent act plant 与玩家/原版播种）+ 可砍的树，
+  // 统一契约 1 形状；动作回执后下一轮 observe 立即可见（直接读世界 plantData 桶，无缓存层）
+  const plantsNear: Array<Record<string, unknown>> = !inVillage ? [] : [
+    ...allWorldCrops(state).filter(p => Math.abs(p.x - gx) <= 3 && Math.abs(p.y - gy) <= 3).map(p => cropEntry(app, state, p)),
+    ...growPlants(state).filter(p => treeOf(p) && Math.abs(p.x - gx) <= 3 && Math.abs(p.y - gy) <= 3).map(p => cropEntry(app, state, p)),
+  ];
   const mineSpots = tables.mineSpots.map(s => ({ gx: s.gx, gy: s.gy, px: s.gx * 100 + 50, py: s.gy * 100 + 50 }));
 
   // 附近可砍的树（默认 3 格内供 chop 定位；10 格清单仅在 AF_NAV_DEBUG_TREES=1 调试时输出——§4.2 不喂导航级树坐标清单）
@@ -142,26 +138,42 @@ export function observeState(app: App, uid: string, username: string, nick: stri
     .sort((a, b) => a.dist - b.dist || a.id.localeCompare(b.id))
     .slice(0, 6);
 
-  // 附近可犁地 / 已犁地块（3 格内；仅村景）
+  // 附近田块（3 格内；仅村景）：已犁地块 + 直接种在可种土上的作物（无犁过的地也可能有权威作物），
+  // 每条统一契约 1 形状（消除「farm.plots 有 UID、作物清单空着」的双源不一致）
   const tillableNear: Array<Record<string, unknown>> = [];
+  const cropsByCell = new Map<string, PlantRec>();
+  for (const p of allWorldCrops(state)) cropsByCell.set(`${p.x},${p.y}`, p);
   const plotsNear: Array<Record<string, unknown>> = [];
   if (inVillage) for (let dy = -3; dy <= 3; dy++) {
     for (let dx = -3; dx <= 3; dx++) {
       const nx = gx + dx, ny = gy + dy;
       if (nx < 0 || ny < 0 || nx >= (tables.farm ? tables.farm.soilW : 999) || ny >= (tables.farm ? tables.farm.soilH : 999)) continue;
-      if (soilAt(tables, nx, ny) && !plotAt(state, nx, ny) && !plantAtWorld(state, nx, ny) && !waterAt(tables, nx, ny)) {
+      if (waterAt(tables, nx, ny)) continue;
+      const plot = worldPlots(state).find(q => q.x === nx && q.y === ny);
+      const crop = cropsByCell.get(`${nx},${ny}`);
+      if (!plot && !crop && soilAt(tables, nx, ny)) {
         tillableNear.push({ gx: nx, gy: ny, px: nx * 100 + 50, py: ny * 100 + 50 });
       }
-      if (plotAt(state, nx, ny)) {
-        const pl = worldPlots(state).find(q => q.x === nx && q.y === ny);
-        const pp = pl && pl.plantUID ? cropAtWorld(state, nx, ny) : null;
-        const crop = pp ? tables.cropOf(pp.plantId) : null;
-        plotsNear.push({
-          gx: nx, gy: ny, px: nx * 100 + 50, py: ny * 100 + 50,
-          planted: !!pp,
-          crop: crop ? crop.name : null,
-          status: !pp ? '已犁·可播种' : (crop && (pp.growDay ?? 0) >= crop.days ? '成熟可收' : (crop ? `${pp.growDay ?? 0}/${crop.days}天·未成熟` : '植物')),
-        });
+      if (!plot && !crop) continue;
+      if (plot) {
+        // 田块条目：地块归属 + 地块上那株作物（plantUID 优先，回退按坐标——偷收/合并后两者可能脱节）
+        const pp = (plot.plantUID ? allWorldCrops(state).find(p => p.uId === plot.plantUID) : undefined) ?? crop ?? undefined;
+        if (pp) {
+          plotsNear.push(cropEntry(app, state, pp, {
+            extra: { plot: true, plotOwner: (plot.owner as string) ?? null, plantUID: plot.plantUID ?? 0 },
+          }) as Record<string, unknown>);
+        } else {
+          // 已犁但空着的地：同样给契约 1 形状（无作物可种信息）
+          plotsNear.push({
+            gx: nx, gy: ny, px: nx * 100 + 50, py: ny * 100 + 50,
+            cname: null, stage: '已犁·可播种', growthDay: 0, growDays: 0,
+            watered: false, owner: (plot.owner as string) ?? null, ready: false,
+            availableActions: [], plot: true, plotOwner: (plot.owner as string) ?? null, plantUID: plot.plantUID ?? 0,
+          });
+        }
+      } else {
+        // 无犁过的地上的作物（玩家本地播种/旧档残留）：同样进 plotsNear，保证来源齐全
+        plotsNear.push(cropEntry(app, state, crop as PlantRec, { extra: { plot: false } }));
       }
     }
   }
@@ -219,6 +231,8 @@ export function observeState(app: App, uid: string, username: string, nick: stri
 
     return {
       nick: app.accountNick(uid),
+      // 契约 3：人设名优先、账号名为次级的显示身份（observe/agent_status/agent_reply/流水统一携带）
+      displayName: agentDisplayName(app, uid),
       uid,
     scene: apos.scene ?? (pd.sceneType as number | undefined) ?? 0,
     pos: { x: apos.x ?? 0, y: apos.y ?? 0 },
@@ -240,7 +254,9 @@ export function observeState(app: App, uid: string, username: string, nick: stri
     dmUnlocked: dmUnlockedList(state, uid),
     habits,
     farm: {
-      plots: worldPlots(state).map(p => ({ gx: p.x, gy: p.y, px: p.x * 100 + 50, py: p.y * 100 + 50, plantUID: p.plantUID })).slice(0, 12),
+      // 契约 1：只留位置引用（作物数据统一走 plantsNear/plotsNear 单一权威投影，
+      // 消除「一个列表有 plantUID、另一个空着」的双源不一致）
+      plots: worldPlots(state).map(p => ({ gx: p.x, gy: p.y, px: p.x * 100 + 50, py: p.y * 100 + 50, owner: (p.owner as string) ?? null })).slice(0, 12),
       mineSpots,
     },
     sprinklers: worldSprinklers(state).map(s => ({ gx: s.x, gy: s.y, level: s.level, range: SPRINKLER_RANGE[s.level ?? 1] })),
@@ -264,7 +280,7 @@ export function observeState(app: App, uid: string, username: string, nick: stri
       ? { unread: inboxArr.length, last: { from: inboxArr[inboxArr.length - 1].from, text: inboxArr[inboxArr.length - 1].text } }
       : { unread: 0, last: null },
     // Agent 行为流水与信箱（「你刚才干了什么」的事实源；玩家与 Agent 读同一份）
-    agentLog: (() => { const v = recapView(state, uid, 8); return v ? { total: v.total, lines: v.lines } : null; })(),
+    agentLog: (() => { const v = recapView(state, uid, 8, Date.now(), (u) => agentDisplayName(app, u)); return v ? { total: v.total, lines: v.lines, displayName: v.displayName } : null; })(),
     agentMail: (() => { const m = agentMailOf(state, uid, 3); return m.length ? m.map(x => ({ from: x.from, text: x.text, at: x.at, replyTo: x.replyTo })) : null; })(),
     ownerAsks: asksOf(state, uid).length ? asksOf(state, uid).map(a => ({ text: a.text, at: a.at, answered: !!a.answered })) : null,
     // N9：第一小时引导（新手该做什么，纯文本可执行）
@@ -278,3 +294,40 @@ export function observeState(app: App, uid: string, username: string, nick: stri
 }
 
 export { worldPlants };
+
+// ---------- P1-1 契约 1：作物投影统一形状 ----------
+// plantsNear / plotsNear 每条作物统一为：
+//   {gx,gy,cname,stage,growthDay,growDays,watered?,owner,ready,availableActions}
+// 权威来源 = allWorldCrops（世界 plantData 桶全部场景的 farmType=1 作物：
+// Agent act plant 与玩家/原版播种合并后的产物都在内），动作回执后下一轮 observe 立即可见。
+// px/py 保留为附加字段（move_to 需要像素坐标），不参与契约判定。
+
+/** 洒水器覆盖判定（一次遍历建集合，避免逐格 O(sprinklers)） */
+function sprinklerCovered(state: WorldState, gx: number, gy: number): boolean {
+  for (const s of worldSprinklers(state)) {
+    const range = SPRINKLER_RANGE[s.level ?? 1] || 1;
+    if (Math.abs(s.x - gx) <= range && Math.abs(s.y - gy) <= range) return true;
+  }
+  return false;
+}
+
+/** 统一作物条目（契约 1 形状；tree=true 时 cname=树、availableActions=['chop']） */
+function cropEntry(app: App, state: WorldState, p: PlantRec, opts: { watered?: boolean; extra?: Record<string, unknown> } = {}): Record<string, unknown> {
+  const tables = app.tables;
+  const isTree = treeOf(p);
+  const crop = isTree ? null : tables.cropOf(p.plantId);
+  const growthDay = Number(p.growDay ?? 0);
+  const growDays = crop ? crop.days : 0;
+  const ready = !!crop && growthDay >= growDays;
+  const entry: Record<string, unknown> = {
+    gx: p.x, gy: p.y, px: p.x * 100 + 50, py: p.y * 100 + 50,
+    cname: crop ? crop.name : (isTree ? '树' : '植物'),
+    stage: isTree ? `树(${p.hp ?? 10}HP)` : ready ? '成熟' : crop ? `${growthDay}/${growDays}天` : '植物',
+    growthDay, growDays,
+    watered: opts.watered ?? (sprinklerCovered(state, p.x, p.y) || p.watered === true),
+    owner: (p.owner as string) ?? null,
+    ready,
+    availableActions: isTree ? ['chop'] : ready ? ['harvest'] : ['water'],
+  };
+  return { ...entry, ...(opts.extra ?? {}) };
+}

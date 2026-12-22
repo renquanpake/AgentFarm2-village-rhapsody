@@ -2,6 +2,7 @@
 // 背景：全年只有「每季最后一天一个节日」，其余 30 个游戏日完全同质（审计：新手第一天
 // 可玩完全部内容）；没有任何「新玩家先做什么」的文本指引；战略门 100/30/10 无法判定。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +15,7 @@ import { calendarDay } from '../../src/world/calendar.ts';
 import { recentNotices } from '../../src/world/notices.ts';
 import type { Weather } from '../../src/world/calendar.ts';
 
-const DATA = path.resolve(new URL('../../../data', import.meta.url).pathname);
+const DATA = path.resolve(fileURLToPath(new URL('../../../data', import.meta.url)));
 
 function fixture() {
   const dir = mkdtempSync(join(tmpdir(), 'af-content-'));

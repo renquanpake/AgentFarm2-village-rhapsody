@@ -121,9 +121,11 @@ describe('对话回程通道', () => {
 });
 
 describe('接线（源码级锁定，防旁路）', () => {
-  it('ws.ts：act 出口写流水、reply 推玩家、agent_msg 有回执', async () => {
+  it('ws.ts + act-service.ts：act 出口写流水、reply 推玩家、agent_msg 有回执', async () => {
     const { readFileSync } = await import('node:fs');
-    const src = readFileSync(new URL('../../src/gateway/ws.ts', import.meta.url), 'utf8');
+    // P0-2b：act 执行体与流水收尾在 act-service.ts，reply/回执仍在 ws.ts —— 断言并集
+    const src = readFileSync(new URL('../../src/gateway/ws.ts', import.meta.url), 'utf8')
+      + readFileSync(new URL('../../src/world/act-service.ts', import.meta.url), 'utf8');
     expect(src).toContain('recordAgentOp(state, uid, {');
     expect(src).toContain("t: 'agent_reply'");
     expect(src).toContain("t: 'agent_msg_ack'");

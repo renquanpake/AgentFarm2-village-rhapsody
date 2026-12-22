@@ -59,6 +59,8 @@ export const SERVER_OWNED_GLOBAL_KEYS = new Set([
   'afSpawnCount', 'afCoordMigrated', 'afPlantBucketVillage', 'afStrayBucketRepaired',
   'afDayAnchor', 'afLastGameDay', 'afLastStorm', 'afSaveVersion', 'afPlayerIdx',
   'afCardAssign', 'afPersonaDrift',
+  // P0-5：坐标迁移的内容幂等标记 —— 客户端可写它即可让下次启动重放迁移（二次位移）
+  'afCoordShift',
 ]);
 
 /** 服务端专属玩家桶：客户端 save 一律拒写（afTasks 此前已豁免，此处补齐成长/新桶） */
@@ -346,7 +348,9 @@ export function guardSaveKey(
   stats.trustedMode = trusted;
   if (trusted) return { allow: true, value: incoming, reason: 'trusted-mode' };
 
-  const size = JSON.stringify(incoming ?? null)?.length ?? 0;
+  // P0-5（C3）：按 UTF-8 字节数判定（此前 string.length 是 UTF-16 码元数，
+  // 900KB 中文只算 300K「字符」就通过了 512KB「字节」上限）
+  const size = Buffer.byteLength(JSON.stringify(incoming ?? null), 'utf8');
   if (size > limits.maxValueBytes) {
     stats.rejected++; stats.byReason.oversized = (stats.byReason.oversized || 0) + 1;
     return { allow: false, value: null, reason: 'oversized', detail: `${size}B` };
@@ -433,15 +437,18 @@ export function guardTeleport(
   if (!Number.isFinite(x) || !Number.isFinite(y)) return allow;
 
   const prev = playerPosCache.get(uid);
-  playerPosCache.set(uid, { x, y, scene, ts: now });
-  if (!prev || prev.scene !== scene) return allow; // 首个样本 / 跨场景（门户切换不判瞬移）
+  if (!prev || prev.scene !== scene) { playerPosCache.set(uid, { x, y, scene, ts: now }); return allow; } // 首个样本 / 跨场景（门户切换不判瞬移）
 
   const dist = Math.hypot(x - prev.x, y - prev.y);
   const elapsedSec = Math.max(0.2, (now - prev.ts) / 1000);
   // 时间归一化：正常移动速度随上报间隔线性放宽，防止高频自动分片误伤
   const budget = MAX_TELEPORT_DISTANCE_PX + Math.max(0, elapsedSec - 1) * 200;
-  if (dist <= budget) return allow;
-
+  if (dist <= budget) {
+    playerPosCache.set(uid, { x, y, scene, ts: now });
+    return allow;
+  }
+  // P0-5（C4）：被拒的坐标绝不进缓存 —— 否则「发一次 4000px（拒）→ 再发同一坐标
+  // （距 0，放行）」两步即可绕过瞬移拦截。缓存只记放行的权威坐标。
   stats.rejected++;
   stats.byReason.teleport = (stats.byReason.teleport || 0) + 1;
   return {

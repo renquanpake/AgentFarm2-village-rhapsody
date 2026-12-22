@@ -4,6 +4,7 @@
 //   ranked    排序后的动词候选（权重表层），调用方可据此排次日计划动作
 // 确定性硬约束：种子 = f(游戏日, 卡id)，现实时钟不参与——回放一致性（门9）要求同输入同输出。
 import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { loadJson } from '../persistence/state.ts';
 
 export interface PersonaCard {
@@ -132,4 +133,44 @@ export function rememberCard(state: import('../persistence/state.ts').WorldState
   const map = (typeof raw === 'object' && raw !== null ? (raw as { val?: Record<string, number> }).val : {}) as Record<string, number>;
   map[uid] = cardId;
   state.globals.set('afCardAssign', { val: map } as never);
+}
+
+// ---------- P1-1 契约 3：Agent 显示名（人设名优先，账号名为次级） ----------
+
+/** displayName 解析所需的最小宿主面（避免 world -> gateway/app 反向依赖） */
+export interface DisplayNameHost {
+  dataDir: string;
+  state: import('../persistence/state.ts').WorldState;
+  accounts: {
+    findAccountByUid(uid: string): { uid: string; nick?: string } | null;
+    usernameOf(acc: { uid: string }): string;
+  };
+}
+
+/**
+ * Agent 显示名：人设卡名（personalities.json 卡面称呼）> agent.md 自定义名 > 账号昵称 > 用户名 > uid。
+ * observe / agent_status / agent_reply / 行为流水 / 日记标题统一走这里，客户端按此渲染，
+ * 替换署名账号名（人设名优先，账号名为次级 —— 契约 3）。
+ */
+export function agentDisplayName(host: DisplayNameHost, uid: string): string {
+  // 1) 人设卡名：抽卡档 afCardAssign[uid] -> 卡面称呼
+  const wrap = host.state.globals.get('afCardAssign') as { val?: Record<string, number> } | null | undefined;
+  const cardId = wrap?.val?.[uid];
+  if (cardId) {
+    const card = loadPersonas(host.dataDir).find(c => c.id === cardId);
+    if (card?.name) return card.name;
+  }
+  // 2) agent.md 自定义名（玩家给 Agent 起的名字；未跑过 agent-setup 时文件不存在）
+  try {
+    const username = host.accounts.usernameOf({ uid });
+    const md = readFileSync(path.join(host.dataDir, 'agent-notes', username, 'agent.md'), 'utf8');
+    const m = /^##\s*我的名字\s*\n+(.+)$/m.exec(md);
+    const custom = m?.[1]?.trim();
+    if (custom) return custom;
+  } catch { /* agent.md 缺失/读失败：回落账号名 */ }
+  // 3) 账号昵称 > 用户名 > uid
+  const acc = host.accounts.findAccountByUid(uid);
+  const nick = String(acc?.nick ?? '').trim();
+  if (nick) return nick;
+  try { return host.accounts.usernameOf({ uid }) || uid; } catch { return uid; }
 }

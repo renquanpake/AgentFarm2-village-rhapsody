@@ -29,7 +29,7 @@ import { metricsReport } from '../world/metrics.ts';
 import { recapView } from '../world/agent-log.ts';
 import { agentMailOf } from '../world/agent-mail.ts';
 import { SAVE_VERSION, saveVersionOf, migrationPlan } from '../persistence/save-version.ts';
-import { loadPersonas, buildDailyHabits, rememberCard, type PersonaCard } from '../world/habits.ts';
+import { loadPersonas, buildDailyHabits, rememberCard, agentDisplayName, type PersonaCard } from '../world/habits.ts';
 import { craftStart, craftCollect, craftJobsOf, CRAFT_RECIPES, MAX_CRAFT_JOBS } from '../world/craft.ts';
 import { itemsView, farmView, marketMineView, festivalView, staminaView } from './ui-api.ts';
 
@@ -534,11 +534,13 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
       if (!a) { text(res, 401, 'bad token'); return; }
       const n = Math.max(1, Math.min(50, Number(u.searchParams.get('n') || 12)));
-      const view = recapView(app.state, a.uid, n);
+      const view = recapView(app.state, a.uid, n, Date.now(), (uid) => agentDisplayName(app, uid));
       const mail = agentMailOf(app.state, a.uid, 5);
       json(res, 200, {
         ok: true,
         agentOnline: !!app.agentSockets.get(a.uid)?.size,
+        // 契约 3：显示名（人设名优先，账号名为次级）随 recap 一并下发，替换署名账号名
+        displayName: agentDisplayName(app, a.uid),
         recap: view || { total: 0, recent: [], lines: [], note: '还没有任何行为记录' },
         mail,
       });
@@ -546,11 +548,12 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
     }
 
     // 里程碑度量（N8）：留存/漏斗/时长聚合 —— 「100/30/10」门的可判定性自检
+    // P0-5 观测面：save-guard 拒写计数（按原因分类）随报告一起出，不新增面板
     if (u.pathname === '/af/metrics') {
       const tok = u.searchParams.get('token');
       const isAdmin = !!process.env.AF_ADMIN_TOKEN && tok === process.env.AF_ADMIN_TOKEN;
       if (!isAdmin && !app.accounts.findAccountByToken(tok)) { text(res, 401, 'bad token'); return; }
-      json(res, 200, { ok: true, ...metricsReport(app) });
+      json(res, 200, { ok: true, ...metricsReport(app), saveGuard: saveGuardStats() });
       return;
     }
 
@@ -795,7 +798,7 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
       if (!a) { text(res, 401, 'bad token'); return; }
       const s = app.agentSockets.get(a.uid);
-      json(res, 200, { online: !!(s && s.size), nick: a.nick || null });
+      json(res, 200, { online: !!(s && s.size), nick: a.nick || null, displayName: agentDisplayName(app, a.uid) });
       return;
     }
 
@@ -845,7 +848,9 @@ export function createHttpHandler(app: App): (req: http.IncomingMessage, res: ht
       const a = app.accounts.findAccountByToken(u.searchParams.get('token'));
       if (!a) { text(res, 401, 'bad token'); return; }
       const username = app.accounts.usernameOf(a);
-      json(res, 200, app.notes.diaryOf(username));
+      const diary = app.notes.diaryOf(username);
+      // 契约 3：日记标题统一带显示名（人设名优先，账号名为次级），客户端按此渲染署名
+      json(res, 200, { username, displayName: agentDisplayName(app, a.uid), days: diary.days });
       return;
     }
 

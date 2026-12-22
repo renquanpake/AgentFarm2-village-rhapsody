@@ -73,9 +73,14 @@ export function applyEvent(state: WorldState, ev: GameEvent, tables: Tables): vo
       break;
     }
     case 'crop.watered': {
+      // P0-5（D2）：部分更新 —— 缺字段/坏字段不得以 NaN 覆盖既有值
+      // （Number(undefined)=NaN，落盘又洗成 null，坏事件把好数据洗掉）
       const plants = worldPlants(state);
       const pl = plants.find(x => x.uId === Number(p.uId));
-      if (pl) { pl.sownAt = Number(p.sownAt); pl.growDay = Number(p.growDay); }
+      if (pl) {
+        if (typeof p.sownAt === 'number' && Number.isFinite(p.sownAt)) pl.sownAt = p.sownAt;
+        if (typeof p.growDay === 'number' && Number.isFinite(p.growDay)) pl.growDay = p.growDay;
+      }
       break;
     }
     case 'crop.autowatered': {
@@ -83,7 +88,9 @@ export function applyEvent(state: WorldState, ev: GameEvent, tables: Tables): vo
       const plants = worldPlants(state);
       for (const u of updates) {
         const pl = plants.find(x => x.uId === u.uId);
-        if (pl) { pl.sownAt = u.sownAt; pl.growDay = u.growDay; }
+        if (!pl) continue;
+        if (typeof u.sownAt === 'number' && Number.isFinite(u.sownAt)) pl.sownAt = u.sownAt;
+        if (typeof u.growDay === 'number' && Number.isFinite(u.growDay)) pl.growDay = u.growDay;
       }
       break;
     }
@@ -216,10 +223,22 @@ export function stateHash(state: WorldState): string {
   return sha256(canonicalJson(JSON.parse(state.serialize())));
 }
 
+/** afTasks 是否「有内容」：入村克隆的是空壳 {list:{},done:{}}（D6），
+ *  真正的内容变化全部走 task.chain / task.progress 事件 —— 只有有内容的 afTasks
+ *  才进结构化哈希（回放可重建），空壳不入（否则每次入村都永久漂移）。 */
+function afTasksHasContent(v: unknown): boolean {
+  if (!v || typeof v !== 'object') return false;
+  const o = v as { list?: unknown; done?: unknown };
+  const countOf = (x: unknown): number => Array.isArray(x) ? x.length : (x && typeof x === 'object' ? Object.keys(x).length : 0);
+  return countOf(o.list) > 0 || countOf(o.done) > 0;
+}
+
 /** 结构化域哈希：仅覆盖"事件拥有"的子集（植物/田地/洒水器/社交/任务书/抢占/租约/委托/公告/八卦/agent 位置）
  *  自由桶（mapData/playerData 等客户端可覆写的部分）不参与，用于启动一致性诊断。
  *  2026-10-03 扩容：抢占/租约/委托/公告/八卦此前只改 live 状态、不入哈希，
- *  漂移不会被门9 发现（注释说「参与 structuredHash」而实现没参与 —— 注释即契约）。 */
+ *  漂移不会被门9 发现（注释说「参与 structuredHash」而实现没参与 —— 注释即契约）。
+ *  P0-5（D5）：players 域按 uid 排序 —— Map 插入顺序（入村顺序 vs 回放顺序）不得影响哈希；
+ *  （D6）：afTasks 只收「有内容」的（入村克隆的空壳不入哈希）。 */
 export function structuredHash(state: WorldState): string {
   const owned = {
     world: {
@@ -235,9 +254,11 @@ export function structuredHash(state: WorldState): string {
       // 要收进哈希的前置条件是「这些写入路径全部事件化」，见 online-village tasklist 遗留项。
     },
     players: [...state.playersDb.entries()]
-      .filter(([, m]) => m.has('afTasks'))
+      .filter(([, m]) => m.has('afTasks') && afTasksHasContent(m.get('afTasks')))
+      .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0))
       .map(([uid, m]) => [uid, m.get('afTasks')] as [string, unknown]),
-    agentPos: [...state.agentPos.entries()],
+    agentPos: [...state.agentPos.entries()]
+      .sort(([x], [y]) => (x < y ? -1 : x > y ? 1 : 0)),
   };
   return sha256(canonicalJson(owned));
 }

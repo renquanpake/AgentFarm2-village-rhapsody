@@ -45,7 +45,9 @@ describe('tutorial：步骤表（data/tutorial.json 驱动）', () => {
 
   it('need 指向既有 act 名（不新增动作，Ruling P1）', () => {
     const { tables } = harness();
-    const src = fs.readFileSync(path.join(ROOT, 'server/src/gateway/ws.ts'), 'utf8');
+    // P0-2b：农事五动作执行体在 world/act-service.ts，其余分支仍在 ws.ts —— 两处并集
+    const src = fs.readFileSync(path.join(ROOT, 'server/src/gateway/ws.ts'), 'utf8')
+      + fs.readFileSync(path.join(ROOT, 'server/src/world/act-service.ts'), 'utf8');
     const branches = new Set([...src.matchAll(/action === '([a-z_]+)'/g)].map((m) => m[1]));
     for (const s of tutorialSteps(tables)) {
       for (const act of s.need.split('+').map((x) => x.trim()).filter(Boolean)) {

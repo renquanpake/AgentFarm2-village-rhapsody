@@ -73,6 +73,36 @@ export function actionCn(a: string): string {
   return ACTION_CN[a] || a;
 }
 
+// ---------- P1-1 契约 2：流水 detail 补全（买了什么/几份/花多少、种了什么/哪格、任务奖励多少） ----------
+
+/** 实现细节不进玩家视野：id=/uId=/growDay=/stateRev= 等裸字段一律剥掉（message 纯人话） */
+export function humanizeDetail(s: string): string {
+  return String(s || '')
+    .replace(/（[^）]*[iduId]+=\d+[^）]*）/g, '')   // （id=18）（花费 12 金币，uId=99）
+    .replace(/\s*[iduId]+=\d+/g, '')               // 行中裸 id=18
+    .replace(/\s*growDay=\d+/g, '')
+    .replace(/\s*stateRev=\d+/g, '')
+    .replace(/\s*rev=\d+/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * 流水 detail 装配（契约 2）：动作结果 + 关键坐标 + 任务奖励。
+ * @param action 动作名
+ * @param msg    动作回执 message（人话）
+ * @param cell   关键格坐标（plant/till/water/harvest/chop 等近邻格动作：种了什么/哪格）
+ * @param rewards 本次动作触发的任务完成/奖励文案（taskCount 捕获）
+ */
+export function buildOpDetail(action: string, msg: string, cell?: { gx: number; gy: number }, rewards: string[] = []): string {
+  const parts = [humanizeDetail(msg)];
+  if (cell && !/[(（]\s*\(?\s*\d+,\s*\d+\s*\)?|[\(（]\d+,\s*\d+[\)）]/.test(parts[0] ?? '')) {
+    parts[0] = `${parts[0]}（${cell.gx},${cell.gy}）`;
+  }
+  for (const r of rewards) if (r && !parts.some(p => p.includes(r))) parts.push(r);
+  return parts.filter(Boolean).join('；').slice(0, 160);
+}
+
 /** 流水文本（观察与回复共用；`now` 传入便于测试确定性） */
 export function recapLines(state: WorldState, uid: string, n = 12, now = Date.now()): string[] {
   return opsOf(state, uid, n).map(op => {
@@ -82,17 +112,21 @@ export function recapLines(state: WorldState, uid: string, n = 12, now = Date.no
   });
 }
 
-/** 流水结构（observe.recap / /af/agent-recap 用） */
-export function recapView(state: WorldState, uid: string, n = 12, now = Date.now()): {
-  total: number; recent: Array<{ at: number; ago: string; day: number; action: string; actionCn: string; ok: boolean; detail: string; scene?: number; x?: number; y?: number; rulesHash?: string }>;
+/** 流水结构（observe.recap / /af/agent-recap 用）
+ *  displayNameOf：契约 3 的显示名解析（宿主注入；缺省回落为空 —— 旧调用方/单测不受影响） */
+export function recapView(state: WorldState, uid: string, n = 12, now = Date.now(), displayNameOf?: (uid: string) => string): {
+  total: number; recent: Array<{ at: number; ago: string; day: number; action: string; actionCn: string; ok: boolean; detail: string; scene?: number; x?: number; y?: number; rulesHash?: string; displayName?: string }>;
   lines: string[];
   note: string;
   /** 最近一次带 rulesHash 的规则版本（旧行无该字段 → null，归因降级不报错） */
   rulesHash?: string | null;
+  /** 契约 3：该 uid 的显示名（人设名优先，账号名为次级） */
+  displayName?: string;
 } | null {
   const ops = opsOf(state, uid, n);
   if (!ops.length) return null;
-  const recent = ops.map(op => ({ at: op.ts, ago: ago(op.ts, now), day: op.day, action: op.action, actionCn: actionCn(op.action), ok: op.ok, detail: op.detail, scene: op.scene, x: op.x, y: op.y, rulesHash: op.rulesHash }));
+  const displayName = displayNameOf?.(uid);
+  const recent = ops.map(op => ({ at: op.ts, ago: ago(op.ts, now), day: op.day, action: op.action, actionCn: actionCn(op.action), ok: op.ok, detail: op.detail, scene: op.scene, x: op.x, y: op.y, rulesHash: op.rulesHash, ...(displayName ? { displayName } : {}) }));
   const withHash = recent.find((r) => !!r.rulesHash); // recent 已是最在前（opsOf 倒序返回）
   return {
     total: (data(state).ops[uid] || []).length,
@@ -100,6 +134,7 @@ export function recapView(state: WorldState, uid: string, n = 12, now = Date.now
     lines: recapLines(state, uid, n, now),
     note: `最近 ${ops.length} 条行为流水（世界桶 ${AGENT_LOG_KEY}，玩家与 Agent 共用同一份事实）`,
     rulesHash: withHash?.rulesHash ?? null,
+    ...(displayName ? { displayName } : {}),
   };
 }
 

@@ -13,6 +13,9 @@ import { rulesPrompt } from '../world/rules-prompt.ts';
 import { plannerSystemPrompt } from '../world/dialogue-prompt.ts';
 import { weatherOf, festivalOf } from '../world/calendar.ts';
 import { loadPersonas, buildDailyHabits } from '../world/habits.ts';
+import { gameHourOf } from '../world/schedule.ts';
+import { asksOf } from '../world/agent-mail.ts';
+import { decideNextAction, scoreActivities, PERSONALITY_PRESETS, ENERGY_MAX, type PersonalityPreset } from './personality.ts';
 import { log } from '../logging.ts';
 
 export class CognitionService {
@@ -98,8 +101,39 @@ export class CognitionService {
     if (!res) return; // 本游戏日已睡过（限每日 1 次）
     pd.lastSleepDay = gameDay; // 落档防重入，否则 guard 恒不触发
     app.state.persist();
-    // LLM 次日计划（与规则路径叠加；失败静默——规则兜底已成功落盘）
+    // P1-2 精力/自主决策引擎接线（最小闭环）：此前 decideNextAction/scoreActivities/consumeEnergy
+    // 只在测试里被调用（死代码，理念正确行为为零）。接进睡眠周期：
+    //   - 精力耗尽（afEnergy<=0）→ 强制休眠，本夜不再请求 LLM 计划（省玩家 Key）；
+    //   - 性格拒绝规则 + 自主打分 → 决策结果作为 daily 目标落盘（可回放、可观测）
+    let energyExhausted = false;
     try {
+      const personaName = String(pd.personality || '').trim();
+      const preset = (PERSONALITY_PRESETS as Record<string, PersonalityPreset>)[personaName] ?? PERSONALITY_PRESETS['自定义'];
+      const energy = Math.min(ENERGY_MAX, Math.max(0, Number(pd.afEnergy) || 0));
+      const gh = gameHourOf(app.state);
+      const unread = asksOf(app.state, agent).some(a => !a.answered);
+      const pendingGoals = new GoalStore(app.db).active(agent, 'daily').length;
+      const ctx = {
+        energy, hour: gh.hour, day: gameDay,
+        hasUnreadInbox: unread, pendingTasksCount: pendingGoals,
+        isRaining: weather === 'rain',
+      };
+      // 打分结果落日志（可观测：为什么今天想干这个）
+      const top3 = scoreActivities(preset.dimensions, ctx).slice(0, 3).map(r => `${r.activity}(${r.score})`);
+      log.write('info', 'cognition', `[sleep] ${agent} 活动打分 Top3：${top3.join(' > ')}`);
+      const decision = decideNextAction(preset, ctx);
+      if (decision.chosenActivity === 'resting' && energy <= 0) {
+        energyExhausted = true;
+        log.write('info', 'cognition', `[sleep] ${agent} 精力耗尽（${energy}/${ENERGY_MAX}），强制休眠，跳过夜间 LLM 计划`);
+      } else {
+        new GoalStore(app.db).add(agent, 'daily', `自主决策：${decision.actionPrompt}`, undefined, Date.now());
+        log.write('info', 'cognition', `[sleep] ${agent} 精力 ${energy}/${ENERGY_MAX} 自主决策：${decision.chosenActivity}（${decision.reason}）`);
+      }
+    } catch (e) {
+      log.write('warn', 'cognition', '[sleep] 自主决策接线失败（不影响规则兜底）', { err: e instanceof Error ? e.message : String(e) });
+    }
+    // LLM 次日计划（与规则路径叠加；失败静默——规则兜底已成功落盘）
+    if (!energyExhausted) try {
       const llmCount = await this.planDailyLlm(agent, {
         persona: String(pd.personality || ''),
         weather,

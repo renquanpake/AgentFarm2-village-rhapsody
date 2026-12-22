@@ -2,13 +2,14 @@
 // 事故：未注册的 world/globals 键被 importSave 判成玩家私有键，uid 切成空串，
 // 落进 uid='' 幽灵桶 —— 重启即丢（afDayAnchor/fitnessData/staminaData 实测存档已中招）。
 import { describe, it, expect } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { WorldState, WORLD_KEYS, GLOBAL_KEYS } from '../../src/persistence/state.ts';
 import { auditSaveKeys } from '../../src/persistence/save-keys.ts';
 
-const SRC = new URL('../../src', import.meta.url).pathname;
+const SRC = fileURLToPath(new URL('../../src', import.meta.url));
 
 function state(): WorldState {
   const dir = mkdtempSync(join(tmpdir(), 'af-savekey-'));

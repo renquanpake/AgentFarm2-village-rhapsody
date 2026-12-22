@@ -5,6 +5,7 @@
 //  - 无 token -> 401 {ok:false,msg:'bad token'}（契约通用条，不是裸文本）；
 //  - 带 token -> 顶层 {ok:true,...} 且字段与契约逐条对齐（客户端按此渲染，不能各说各话）。
 import { describe, it, expect, afterAll } from 'vitest';
+import { fileURLToPath } from 'node:url';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -23,7 +24,7 @@ import { ensureDayAnchor } from '../../src/world/calendar.ts';
 import { recordFestivalScore } from '../../src/world/festival.ts';
 import { gate } from '../../src/world/stamina.ts';
 
-const DATA_DIR = path.dirname(new URL('../../../data/items.json', import.meta.url).pathname);
+const DATA_DIR = path.dirname(fileURLToPath(new URL('../../../data/items.json', import.meta.url)));
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) { try { fs.rmSync(d, { recursive: true, force: true }); } catch { /* ignore */ } } });
 

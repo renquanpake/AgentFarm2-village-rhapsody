@@ -100,6 +100,27 @@ export interface MeteredRoute {
   record(tokensIn?: number, tokensOut?: number): void;
 }
 
+// ---------- P1-2 并发窗口预留 ----------
+// 旧实现「预检 + 后扣」：同一 tick 的 N 个并发请求全部看到旧用量（record 在响应回来之后），
+// 剩 10 token 也能放行 100 个请求。改为预检即预留：每次未命中调用预留 RESERVE_TOKENS，
+// 后续预检把预留算进已用量，真实 usage 回来时释放（多退少补）——超发被压到 ceil(limit/预留)。
+/** 单次调用的预留 token（completion 上限 512 + prompt 估算；真实 usage 回来多退少补） */
+const RESERVE_TOKENS = 2500;
+const RESERVE_TTL_MS = 60_000; // 预留最长存活（请求悬挂/异常未 record 时的兜底回收）
+const inflightReserve = new Map<string, { tokens: number; at: number }>();
+
+function pendingReserve(uid: string): number {
+  const e = inflightReserve.get(uid);
+  if (!e) return 0;
+  if (Date.now() - e.at > RESERVE_TTL_MS) { inflightReserve.delete(uid); return 0; }
+  return e.tokens;
+}
+
+/** provider 不回 usage 时的 token 估算（completion 文本长度 -> token；闸的兜底计量口径） */
+export function estimateTokens(text: string): number {
+  return Math.max(1, Math.ceil(String(text || '').length / 2));
+}
+
 export function meteredRoute(
   db: DatabaseSync,
   globalProvider: { url: string; key: string; model: string },
@@ -109,7 +130,15 @@ export function meteredRoute(
   stableRequestText: string,
   cache: ResultCache,
 ): MeteredRoute {
-  const call = routeForAgent(db, globalProvider, accountUid, taskType);
+  // 密文失效（AF_AES_KEY 轮换/密文损坏）会在 routeForAgent 里抛 GCM 校验错 ——
+  // 旧实现在 try 之外，异常穿透「LLM 层永不抛、只降级」契约；这里吞成 none=降级
+  let call: RoutedCall;
+  try {
+    call = routeForAgent(db, globalProvider, accountUid, taskType);
+  } catch (e) {
+    log.write('warn', 'llm', `[route] 账号 ${accountUid} Key 解密失败，本次调用降级：${e instanceof Error ? e.message : String(e)}`);
+    call = { baseUrl: '', model: '', key: '', tier: TIER_BY_TASK[taskType] || 'flagship', source: 'none' };
+  }
   const cacheKey = `${accountUid}|${taskType}|${call.model}|${hashStr(stableRequestText)}`;
   const hit = cache.get(cacheKey).hit;
   // N12：预算检查放在缓存命中之后 —— 命中缓存不花钱，不该被熔断拦（否则降级质量无谓下降）
@@ -117,13 +146,27 @@ export function meteredRoute(
   if (budget.justWarned) {
     log.write('warn', 'llm', `[llm-budget] 账号 ${accountUid} 今日用量已达软提醒线：${budget.used}/${budget.limit} tokens（${Math.round(budget.ratio * 100)}%）`);
   }
+  // P1-2：并发窗口预留 —— 未命中调用先占 RESERVE_TOKENS，后续预检把预留算进已用量
+  //（缓存命中不花钱，不预留）
+  let blocked = budgetTripMessage(budget);
+  if (!blocked && budget.limit > 0 && !hit) {
+    const avail = budget.limit - budget.used - pendingReserve(accountUid);
+    if (avail <= 0) {
+      blocked = budget.tripped
+        ? budgetTripMessage(budget)!
+        : `Agent 每日 token 预算已被并发请求预留占满（${budget.used}/${budget.limit}）——已降级为规则兜底，不再消耗你的 Key`;
+    } else {
+      inflightReserve.set(accountUid, { tokens: pendingReserve(accountUid) + RESERVE_TOKENS, at: Date.now() });
+    }
+  }
   return {
     call,
     cacheKey,
     hit,
     budget,
-    blocked: budgetTripMessage(budget),
+    blocked,
     record: (tokensIn?: number, tokensOut?: number) => {
+      inflightReserve.delete(accountUid); // 释放预留（真实 usage 覆盖估算）
       recordUsage(db, {
         accountUid, agentUid, taskType, tier: call.tier,
         tokensIn, tokensOut, cached: hit,

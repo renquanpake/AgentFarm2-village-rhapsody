@@ -8,6 +8,7 @@ import { AccountStore } from '../persistence/accounts.ts';
 import { log } from '../logging.ts';
 import { PORT } from '../config.ts';
 import { routeForAgent } from './router.ts';
+import { budgetStatus, budgetTripMessage } from './llm-budget.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 // server/src/cognition -> server -> 仓库根（tools/game-agent.mjs 与 agent-notes 所在）
@@ -64,6 +65,20 @@ export class ManagedAgentManager {
     }
     const existing = this.children.get(acc.uid);
     if (existing && !existing.killed) return { ok: false, msg: '该账号的 Agent 已在运行中' };
+    // P1-2 托管可靠性：托管子进程拿的是明文 Key、直连 provider —— 服务端预算闸（router.ts）
+    // 对它完全不可见，用量也不落 llm_usage，等于「熔断只覆盖服务端内调用，托管模式可无限烧 Key」。
+    // 启动前先判每日预算（AF_LLM_DAILY_TOKENS）：已熔断则拒绝启动，跨天自动恢复。
+    try {
+      const st = budgetStatus(this.app.db, acc.uid);
+      const trip = budgetTripMessage(st);
+      if (trip) {
+        return {
+          ok: false,
+          msg: '今日 Agent token 预算已用尽，托管暂不启动；明天 0 点自动恢复，或调高服务端 AF_LLM_DAILY_TOKENS',
+          detail: trip,
+        };
+      }
+    } catch { /* db 不可用时不拦（fail-open，与预算闸「查询错误不熔断」口径一致） */ }
     let token = acc.agentToken;
     if (!token) {
       token = AccountStore.genToken();

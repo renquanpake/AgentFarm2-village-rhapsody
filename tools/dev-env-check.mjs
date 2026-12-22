@@ -12,9 +12,14 @@
 import { execSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { homedir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
-const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+// P0-5：ROOT 必须用 fileURLToPath 而不是 new URL(...).pathname ——
+// Windows 上 pathname 是 '/D:/agent%E7...'（百分号编码 + 正斜杠），
+// path.resolve 拼出来是 'D:\\D:\\agent%E7...' 这类双重盘符误报（历史 21 项 FAIL 的根源）。
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const QUICK = process.argv.includes('--quick');
 const argOf = (k) => { const i = process.argv.indexOf('--' + k); return i >= 0 ? process.argv[i + 1] : null; };
 const BASE = argOf('base');
@@ -97,7 +102,7 @@ try {
 
 // ---------- 5. chrome 二进制 ----------
 head('5. chrome 二进制（活体断言 / shot-* 需要）');
-const cacheRoot = path.join(process.env.HOME || '/root', '.cache/puppeteer/chrome');
+const cacheRoot = path.join(homedir(), '.cache/puppeteer/chrome');
 let found = [];
 if (existsSync(cacheRoot)) {
   for (const d of readdirSync(cacheRoot)) {

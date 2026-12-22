@@ -20,11 +20,15 @@ export interface PlayerMetric {
   firstSeenAt: number;
   lastSeenAt: number;
   sessions: number;
+  /** 非首次上线（重连）次数：异常断线后重连风暴的可观测信号（P0-5） */
+  reconnects: number;
   totalPlayMs: number;
   /** 上线过的游戏日（去重升序） */
   days: number[];
   /** act 动作计数 */
   actions: Record<string, number>;
+  /** act 失败计数（按动作名；失败码观测：哪种玩法在被反复撞墙） */
+  actionFailures: Record<string, number>;
   /** 已完成的新手引导环节 */
   funnel: string[];
   /** 任务链完成阶段数（快照，便于看内容消耗） */
@@ -46,7 +50,7 @@ function rec(state: WorldState, uid: string, now = Date.now()): PlayerMetric {
   const d = data(state);
   let r = d.players[uid];
   if (!r) {
-    r = { firstSeenAt: now, lastSeenAt: now, sessions: 0, totalPlayMs: 0, days: [], actions: {}, funnel: [], taskStages: 0 };
+    r = { firstSeenAt: now, lastSeenAt: now, sessions: 0, reconnects: 0, totalPlayMs: 0, days: [], actions: {}, actionFailures: {}, funnel: [], taskStages: 0 };
     d.players[uid] = r;
   }
   return r;
@@ -56,7 +60,9 @@ function rec(state: WorldState, uid: string, now = Date.now()): PlayerMetric {
 export function metricsSessionStart(app: App, uid: string, now = Date.now()): void {
   const state = app.state;
   const r = rec(state, uid, now);
+  const isReconnect = r.sessions > 0; // 之前有过会话 = 这次是重连
   r.sessions += 1;
+  if (isReconnect) r.reconnects += 1;
   r.lastSeenAt = now;
   const day = gameDayOf(app);
   if (day >= 0 && !r.days.includes(day)) r.days.push(day);
@@ -93,6 +99,15 @@ export function metricsAction(app: App, uid: string, action: string): void {
   state.schedulePersist();
 }
 
+/** 动作失败码计数（act 失败时调，P0-5 观测：哪种玩法在被反复撞墙） */
+export function metricsActionFailure(app: App, uid: string, action: string): void {
+  const state = app.state;
+  const r = rec(state, uid);
+  r.actionFailures[action] = (r.actionFailures[action] || 0) + 1;
+  data(state).updatedAt = Date.now();
+  state.schedulePersist();
+}
+
 function gameDayOf(app: App): number {
   const anchor = app.state.globals.get('afDayAnchor') as { val?: number } | undefined;
   if (anchor?.val === undefined) return -1;
@@ -109,8 +124,12 @@ export interface MetricsReport {
     medianPlayMs: number;
     totalPlayHours: number;
   };
+  /** 非首次上线（重连）汇总：重连风暴的可观测信号（P0-5） */
+  reconnects: { total: number; players: number };
   funnel: Array<{ step: string; reached: number; rate: number }>;   // 引导漏斗（10 环节）
   actions: Record<string, number>;                                  // 动作使用分布
+  /** 动作失败码分布（按动作名）：哪种玩法在被反复撞墙（P0-5） */
+  actionFailures: Record<string, number>;
   content: { taskStagesDone: number; avgTaskStages: number; onboardingDone: Record<string, number> };
   headline: { canJudge100_30_10: boolean; note: string };
 }
@@ -142,6 +161,15 @@ export function metricsReport(app: App): MetricsReport {
   const actions: Record<string, number> = {};
   for (const r of players) for (const [k, v] of Object.entries(r.actions)) actions[k] = (actions[k] || 0) + v;
 
+  // P0-5 观测：重连汇总 + 动作失败码分布
+  const actionFailures: Record<string, number> = {};
+  let reconnectsTotal = 0;
+  let reconnectPlayers = 0;
+  for (const r of players) {
+    for (const [k, v] of Object.entries(r.actionFailures)) actionFailures[k] = (actionFailures[k] || 0) + v;
+    if (r.reconnects > 0) { reconnectsTotal += r.reconnects; reconnectPlayers++; }
+  }
+
   const onboardingDone: Record<string, number> = {};
   for (const r of players) for (const f of r.funnel) onboardingDone[f] = (onboardingDone[f] || 0) + 1;
   const taskStagesDone = players.reduce((s, r) => s + r.taskStages, 0);
@@ -152,8 +180,10 @@ export function metricsReport(app: App): MetricsReport {
       medianPlayMs,
       totalPlayHours: Number((players.reduce((s, r) => s + r.totalPlayMs, 0) / 3600_000).toFixed(1)),
     },
+    reconnects: { total: reconnectsTotal, players: reconnectPlayers },
     funnel,
     actions,
+    actionFailures,
     content: {
       taskStagesDone,
       avgTaskStages: total ? Number((taskStagesDone / total).toFixed(2)) : 0,
