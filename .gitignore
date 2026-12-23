@@ -63,3 +63,6 @@ server/node_modules/
 # afserver.mjs findCloudflaredBin() 会自动回落到 PATH 里的全局 cloudflared
 /server/cloudflared
 /server/cloudflared.exe
+
+# perf-probe 采集产物（机器生成，不入库）
+tools/.perf-out/
