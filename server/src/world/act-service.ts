@@ -8,7 +8,7 @@
 //
 // 契约（P0-2b 冻结）：
 //   - 回执携带 stateRev（state.stateRev 每次成功动作 +1，单调递增）；
-//   - 成功动作后向该 uid 的所有 /ws 连接广播 player_delta（buildPlayerDelta 形状）。
+//   - 成功动作后向该 uid 的所有 /ws 连接广播 player_delta（buildPlayerDelta 形状，广播收口 gateway/ws.ts）。
 import type { App } from '../app.ts';
 import type { WorldState } from '../persistence/state.ts';
 import { normXY, blockedAt } from '../navigation/grid.ts';
@@ -20,7 +20,7 @@ import {
 } from './farm.ts';
 import { PLANT_CROPS } from './tables.ts';
 import { doBuy, shopTable } from '../market/shop.ts';
-import { taskCount, taskView } from './tasks.ts';
+import { taskCount } from './tasks.ts';
 import { rollQuality, QUALITY_CN } from './quality.ts';
 import { recordFestivalScore } from './festival.ts';
 import { holderOf as claimHolder } from './claims.ts';
@@ -29,8 +29,10 @@ import { tutorialAct, tutorialProgress, tutorialSteps } from './tutorial.ts';
 import { metricsAction, metricsActionFailure } from './metrics.ts';
 import { recordAgentOp, buildOpDetail } from './agent-log.ts';
 import { taskRewardsOf } from './tasks.ts';
-import { consumeEnergy, ENERGY_COST } from '../cognition/personality.ts';
+import { consumeEnergy, ENERGY_COST, ENERGY_MAX } from '../cognition/personality.ts';
 import { publishAgentActivityGlobal } from '../cognition/managed.ts';
+// P0-3：player_delta 广播收口在 gateway/ws.ts（WS 发送面独占；串台=0：只发目标 uid 的连接）
+import { broadcastPlayerDelta } from '../gateway/ws.ts';
 
 // 查询类动作不写行为流水（否则「看流水」本身会污染流水，问答里出现「他刚看了流水」）
 export const SILENT_OPS = new Set(['recap', 'mail', 'reply', 'observe', 'inbox', 'chat_log', 'dm_log', 'agent_move_state']);
@@ -136,8 +138,10 @@ function finalizeActorAction(app: App, state: WorldState, actor: Actor, action: 
     try {
       const pm = state.playersDb.get(actor.uid);
       const pd = (pm?.get('playerData') as Record<string, unknown> | undefined) || undefined;
-      const cur = Number(pd?.afEnergy);
-      if (pm && pd && Number.isFinite(cur)) {
+      // 首次动作时 pd.afEnergy 不存在（NaN）→ 视为满精力初始化，否则精力永不为有限数、扣减永不生效
+      const rawE = Number(pd?.afEnergy);
+      const cur = Number.isFinite(rawE) ? rawE : ENERGY_MAX;
+      if (pm && pd) {
       const cost = ENERGY_COST[action] ?? (action === 'move' || action === 'move_to' ? ENERGY_COST.walk500 : 0);
       const er = consumeEnergy(cur, cost);
       pd.afEnergy = er.newEnergy;
@@ -339,63 +343,3 @@ export function executeActorAction(
   return res;
 }
 
-// ---------- P0-3 权威状态 delta 广播 ----------
-
-export interface PlayerDelta {
-  t: 'player_delta';
-  rev: number;
-  coins: number | null;
-  items: object | null;
-  plots: Array<{ gx: number; gy: number; px: number; py: number; plantUID: number; owner: string | null }> | null;
-  tasks: unknown[] | null;
-  agentPresence: { online: boolean; nick: string | null };
-}
-
-/**
- * 权威增量（P0-3 冻结契约形状）：coins/items 取自背包权威桶，plots 取世界田块，
- * tasks 取任务链清单（同 observe.tasks 的 chains），agentPresence 取托管连接事实。
- * 字段无变化可给 null（调用方按需）。
- */
-export function buildPlayerDelta(app: App, state: WorldState, uid: string): PlayerDelta {
-  const pm = state.playersDb.get(uid);
-  const kn = (pm?.get('knapData') as { props?: Array<{ id: number; num?: number }> } | undefined)?.props || [];
-  const coins = kn.find(p => p.id === 1)?.num || 0;
-  const items = kn.filter(p => p.id !== 1).length
-    ? {
-        props: kn.filter(p => p.id !== 1).map(p => ({
-          id: p.id,
-          name: app.tables.items.find(x => x.id === p.id)?.name ?? ('道具' + p.id),
-          num: p.num,
-        })),
-      }
-    : null;
-  const plots = worldPlots(state).length
-    ? worldPlots(state).map(pl => ({
-        gx: pl.x, gy: pl.y, px: pl.x * 100 + 50, py: pl.y * 100 + 50,
-        plantUID: pl.plantUID ?? 0, owner: pl.owner ?? null,
-      }))
-    : null;
-  const view = taskView(state, app.tables, uid);
-  const tasks = view.chains.length ? view.chains : null;
-  const acc = app.accounts.findAccountByUid(uid);
-  const agSocks = app.agentSockets.get(uid);
-  return {
-    t: 'player_delta',
-    rev: state.stateRev,
-    coins,
-    items,
-    plots,
-    tasks,
-    agentPresence: { online: !!agSocks && agSocks.size > 0, nick: (acc?.nick || '').trim() || null },
-  };
-}
-
-/** 向该 uid 的所有 /ws 连接广播 player_delta（在线玩家主连接 + CI 旁路观察者；成功动作后调用） */
-export function broadcastPlayerDelta(app: App, state: WorldState, uid: string): void {
-  const delta = buildPlayerDelta(app, state, uid);
-  const raw = JSON.stringify(delta);
-  const p = state.online.get(uid);
-  if (p && p.ws && p.ws.readyState === 1) p.ws.send(raw);
-  const ciSet = state.ciObs.get(uid);
-  if (ciSet && ciSet.size) for (const w of ciSet) if (w.readyState === 1) w.send(raw);
-}

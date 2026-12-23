@@ -5,6 +5,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { MemoryStore } from './memory.ts';
 import type { WorldState } from '../persistence/state.ts';
 
+/** 共同好友门槛：与当事人好感 >= 60 才进八卦扩散面 */
+export const GOSSIP_FRIEND_FAV = 60;
+
 /** 单跳截断：保留前 70% 字符（模拟细节丢失） */
 export function truncateDetail(text: string, keep = 0.7): string {
   const n = Math.max(4, Math.floor(String(text).length * keep));
@@ -46,9 +49,13 @@ export function triggerGossipOnFavChange(db: DatabaseSync, memory: MemoryStore, 
   if (Math.abs(delta) < 10) return 0; // 小波动不成八卦
   const text = gossipText(delta, a, b);
   const fav = favBetween(state, a, b);
-  const credibility = Math.max(0, Math.min(1, (fav >= 0 ? fav : 100 - Math.abs(fav)) / 100));
-  // 共同好友：与 a 或 b 好感 >= 60 的在线/离线玩家
-  const spreaders = [...state.playersDb.keys()].filter(uid => uid !== a && uid !== b).slice(0, 5);
+  // 可信度 = 好感归一（0-1）：敌意/陌生 → 低可信，且不得因好感为负而反向走高
+  const credibility = Math.max(0, Math.min(1, fav / 100));
+  // 共同好友：只播给与 a 或 b 好感 >= 60 的第三玩家；陌生人不在扩散面内
+  const spreaders = [...state.playersDb.keys()]
+    .filter(uid => uid !== a && uid !== b)
+    .filter(uid => favBetween(state, a, uid) >= GOSSIP_FRIEND_FAV || favBetween(state, b, uid) >= GOSSIP_FRIEND_FAV)
+    .slice(0, 5);
   let n = 0;
   for (const uid of spreaders) {
     const r = propagateGossip(db, { from: a, to: uid, text, credibility }, memory, 1, now);

@@ -121,6 +121,98 @@ export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(String(text || '').length / 2));
 }
 
+// ---------- P2-2 并发显式上限（AF_LLM_MAX_CONCURRENCY） ----------
+// 预算预留压住「超发」，但压不住「同时在途」：同一账号 N 个并发调用各自预留 2500，
+// 预算没满时全部穿透去打 provider（玩家 Key 被瞬时并发打爆 / provider 429）。
+// 这里按 accountUid 维度的在途计数 Map：超过上限的调用**排队**（等待空位），
+// 而不是穿透；排队带超时（AF_LLM_QUEUE_TIMEOUT_MS），超时降级为规则兜底——
+// 绝不永久排队（请求悬挂 = 玩家侧假死，比降级更糟）。
+export interface ConcurrencyConfig {
+  /** 每账号在途 LLM 调用上限（AF_LLM_MAX_CONCURRENCY，默认 8）；<=0 = 不限（0/负不得反向放大窗口） */
+  maxConcurrency: number;
+  /** 超限排队等待上限（ms），超时降级（默认 10s） */
+  queueTimeoutMs: number;
+}
+
+export function concurrencyConfig(env: Record<string, string | undefined> = process.env): ConcurrencyConfig {
+  const max = Number(env.AF_LLM_MAX_CONCURRENCY);
+  const qto = Number(env.AF_LLM_QUEUE_TIMEOUT_MS);
+  return {
+    maxConcurrency: Number.isFinite(max) && max >= 0 ? Math.floor(max) : 8,
+    queueTimeoutMs: Number.isFinite(qto) && qto > 0 ? qto : 10_000,
+  };
+}
+
+/** accountUid -> 在途调用数（P2-2 并发闸的计数维度） */
+const inflightCalls = new Map<string, number>();
+/** accountUid -> 排队唤醒队列（释放空位时唤醒队首） */
+const waiters = new Map<string, Array<() => void>>();
+
+/**
+ * 占一个 LLM 在途位（llm.ts 在 meteredRoute 之前调用）。
+ * 未满上限立即占用返回 true；已满则排队等待，**超时返回 false（调用方降级）**。
+ * 计数按 accountUid 维度——同账号排队、跨账号并行（多租户互不阻塞）。
+ */
+export async function acquireLlmSlot(accountUid: string, cfg: ConcurrencyConfig = concurrencyConfig()): Promise<boolean> {
+  const max = cfg.maxConcurrency;
+  if (max <= 0) return true; // 不限（0/负 = 关闸，绝不当作更大窗口）
+  const cur = inflightCalls.get(accountUid) ?? 0;
+  if (cur < max) { inflightCalls.set(accountUid, cur + 1); return true; }
+  return new Promise<boolean>((resolve) => {
+    const list = waiters.get(accountUid) ?? [];
+    let settled = false;
+    const removeSelf = () => {
+      const l = waiters.get(accountUid);
+      if (!l) return;
+      const i = l.indexOf(wake);
+      if (i >= 0) l.splice(i, 1);
+      if (!l.length) waiters.delete(accountUid);
+    };
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      removeSelf();
+      resolve(ok);
+    };
+    const wake = () => {
+      const c = inflightCalls.get(accountUid) ?? 0;
+      if (c < max) { inflightCalls.set(accountUid, c + 1); finish(true); }
+    };
+    list.push(wake);
+    waiters.set(accountUid, list);
+    const timer = setTimeout(() => finish(false), cfg.queueTimeoutMs); // 超时降级：不永久排队
+    wake(); // 占位与入队之间可能有并发释放，立即再抢一次
+  });
+}
+
+/** 释放一个 LLM 在途位（llm.ts 在调用结束后调用；释放即唤醒队首排队者） */
+export function releaseLlmSlot(accountUid: string): void {
+  const c = (inflightCalls.get(accountUid) ?? 0) - 1;
+  if (c <= 0) inflightCalls.delete(accountUid); else inflightCalls.set(accountUid, c);
+  const list = waiters.get(accountUid);
+  if (list && list.length) {
+    const w = list.shift()!;
+    if (!list.length) waiters.delete(accountUid);
+    w(); // 唤醒队首抢空位（其内部再判一次上限）
+  }
+}
+
+/** 并发闸快照（/af/metrics.llm：谁在堵一目了然） */
+export function llmConcurrencySnapshot(cfg: ConcurrencyConfig = concurrencyConfig()): {
+  maxConcurrency: number;
+  inFlightTotal: number;
+  waitingTotal: number;
+  inFlight: Record<string, number>;
+} {
+  let inFlightTotal = 0;
+  let waitingTotal = 0;
+  const inFlight: Record<string, number> = {};
+  for (const [uid, n] of inflightCalls) { inFlightTotal += n; if (n > 0) inFlight[uid] = n; }
+  for (const [, list] of waiters) waitingTotal += list.length;
+  return { maxConcurrency: cfg.maxConcurrency, inFlightTotal, waitingTotal, inFlight };
+}
+
 export function meteredRoute(
   db: DatabaseSync,
   globalProvider: { url: string; key: string; model: string },

@@ -128,5 +128,30 @@ export function runNpcSchedules(app: App, now = Date.now()): number {
     changed++;
   }
   if (changed > 0 && process.env.AF_DEBUG) log.write('info', 'npc', `NPC 日程调度：${changed} 家换位（日${day} ${hour}时 ${cal.weather}）`);
+  // P2-3 B1：Agent 自主层（日程/社交/节日）跟随同一个小时 tick 推进。
+  // 方向保持单向：cognition 侧通过 registerAgentAutonomy 注册，world 层不反向 import cognition。
+  runAgentAutonomy(app, now);
   return changed;
 }
+
+// ---------- Agent 自主日程驱动钩子 ----------
+
+export type AgentAutonomyHook = (app: App, now: number) => number;
+let agentAutonomyHook: AgentAutonomyHook | null = null;
+
+/** 注册 Agent 自主层推进器（由 CognitionService 构造时注册；传 null 可卸载） */
+export function registerAgentAutonomy(fn: AgentAutonomyHook | null): void {
+  agentAutonomyHook = fn;
+}
+
+/** 每游戏小时执行一次 Agent 自主层（未注册时空转，零开销） */
+export function runAgentAutonomy(app: App, now = Date.now()): number {
+  if (!agentAutonomyHook) return 0;
+  try {
+    return agentAutonomyHook(app, now);
+  } catch (e) {
+    log.write('warn', 'autonomy', '[agent-sched] 自主层推进失败', { err: e instanceof Error ? e.message : String(e) });
+    return 0;
+  }
+}
+

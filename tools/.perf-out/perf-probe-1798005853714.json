@@ -1,0 +1,139 @@
+{
+  "url": "http://127.0.0.1:18160/",
+  "account": "perf25996-97699",
+  "runs": [
+    {
+      "tNavStartToLoginShown": 338,
+      "heapBefore": 13350888,
+      "tClickToTitle": 2078,
+      "tClickToVillage": 1876,
+      "tNavStartToVillage": 2478,
+      "fps": {
+        "p50": 238,
+        "p5": 217,
+        "min": 14,
+        "n": 1200
+      },
+      "heapAfter": 53456091,
+      "longTask": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "ws": {
+        "inboundCount": 0,
+        "outboundCount": 0,
+        "topCount": [],
+        "topBytes": [],
+        "maxSingleBytes": 0
+      },
+      "timing": {
+        "htmlReadyMs": 76,
+        "loadMs": 358,
+        "firstPaintMs": null,
+        "firstPaintName": null
+      },
+      "pageErrors": [
+        "Unexpected token '.'",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "engine": "playwright"
+    },
+    {
+      "tNavStartToLoginShown": 262,
+      "heapBefore": 13356090,
+      "tClickToTitle": 2076,
+      "tClickToVillage": 1871,
+      "tNavStartToVillage": 2364,
+      "fps": {
+        "p50": 238,
+        "p5": 213,
+        "min": 13,
+        "n": 1200
+      },
+      "heapAfter": 72601708,
+      "longTask": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "ws": {
+        "inboundCount": 0,
+        "outboundCount": 0,
+        "topCount": [],
+        "topBytes": [],
+        "maxSingleBytes": 0
+      },
+      "timing": {
+        "htmlReadyMs": 72,
+        "loadMs": 340,
+        "firstPaintMs": null,
+        "firstPaintName": null
+      },
+      "pageErrors": [
+        "Unexpected token '.'",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "engine": "playwright"
+    },
+    {
+      "tNavStartToLoginShown": 275,
+      "heapBefore": 13327616,
+      "tClickToTitle": 2134,
+      "tClickToVillage": 1903,
+      "tNavStartToVillage": 2384,
+      "fps": {
+        "p50": 238,
+        "p5": 217,
+        "min": 14,
+        "n": 1200
+      },
+      "heapAfter": 67530115,
+      "longTask": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "ws": {
+        "inboundCount": 0,
+        "outboundCount": 0,
+        "topCount": [],
+        "topBytes": [],
+        "maxSingleBytes": 0
+      },
+      "timing": {
+        "htmlReadyMs": 75,
+        "loadMs": 287,
+        "firstPaintMs": null,
+        "firstPaintName": null
+      },
+      "pageErrors": [
+        "Unexpected token '.'",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "engine": "playwright"
+    }
+  ],
+  "generatedAt": "2026-12-23T06:04:13.714Z"
+}

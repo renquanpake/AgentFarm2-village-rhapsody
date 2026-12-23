@@ -1,0 +1,115 @@
+{
+  "url": "http://127.0.0.1:18160/",
+  "account": "perf22892-78513",
+  "runs": [
+    {
+      "tNavStartToLoginShown": 327,
+      "heapBefore": 13317471,
+      "tClickToTitle": 532,
+      "tClickToVillage": 60812,
+      "tNavStartToVillage": 61409,
+      "fps": {
+        "p50": 238,
+        "p5": 217,
+        "min": 185,
+        "n": 1200
+      },
+      "heapAfter": 50407031,
+      "longTask": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "ws": {
+        "inboundCount": 0,
+        "outboundCount": 0,
+        "topCount": [],
+        "topBytes": [],
+        "maxSingleBytes": 0
+      },
+      "timing": {
+        "htmlReadyMs": 77,
+        "loadMs": 347,
+        "firstPaintMs": null,
+        "firstPaintName": null
+      },
+      "pageErrors": [
+        "Unexpected token '.'"
+      ],
+      "engine": "playwright"
+    },
+    {
+      "tNavStartToLoginShown": 270,
+      "heapBefore": 13322445,
+      "tClickToTitle": 478,
+      "tClickToVillage": 60867,
+      "tNavStartToVillage": 61372,
+      "fps": {
+        "p50": 238,
+        "p5": 213,
+        "min": 182,
+        "n": 1200
+      },
+      "heapAfter": 57812726,
+      "longTask": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "ws": {
+        "inboundCount": 0,
+        "outboundCount": 0,
+        "topCount": [],
+        "topBytes": [],
+        "maxSingleBytes": 0
+      },
+      "timing": {
+        "htmlReadyMs": 74,
+        "loadMs": 283,
+        "firstPaintMs": null,
+        "firstPaintName": null
+      },
+      "pageErrors": [
+        "Unexpected token '.'"
+      ],
+      "engine": "playwright"
+    },
+    {
+      "tNavStartToLoginShown": 368,
+      "heapBefore": 13286282,
+      "tClickToTitle": 703,
+      "tClickToVillage": 60806,
+      "tNavStartToVillage": 61345,
+      "fps": {
+        "p50": 238,
+        "p5": 222,
+        "min": 192,
+        "n": 1200
+      },
+      "heapAfter": 60246751,
+      "longTask": {
+        "count": 0,
+        "totalMs": 0,
+        "maxMs": 0
+      },
+      "ws": {
+        "inboundCount": 0,
+        "outboundCount": 0,
+        "topCount": [],
+        "topBytes": [],
+        "maxSingleBytes": 0
+      },
+      "timing": {
+        "htmlReadyMs": 91,
+        "loadMs": 397,
+        "firstPaintMs": null,
+        "firstPaintName": null
+      },
+      "pageErrors": [
+        "Unexpected token '.'"
+      ],
+      "engine": "playwright"
+    }
+  ],
+  "generatedAt": "2026-12-23T05:59:34.846Z"
+}

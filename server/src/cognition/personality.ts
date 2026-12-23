@@ -125,7 +125,8 @@ export function consumeEnergy(
   current: number,
   cost: number,
 ): { newEnergy: number; isExhausted: boolean; isLow: boolean } {
-  const next = Math.max(0, current - cost);
+  // 双端夹紧：负 cost（数据错误 / 装备加成翻负）不得把精力顶过 100，也不得跌破 0
+  const next = Math.min(ENERGY_MAX, Math.max(0, current - cost));
   return {
     newEnergy: next,
     isExhausted: next === 0,

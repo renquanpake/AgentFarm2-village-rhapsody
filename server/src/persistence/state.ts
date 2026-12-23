@@ -35,6 +35,8 @@ export const GLOBAL_KEYS = new Set([
   'audioData', 'gameData', 'afSpawnCount', 'afCoordMigrated', 'afPlantBucketVillage', 'afStrayBucketRepaired',
   'afDayAnchor', 'afLastGameDay', 'afLastStorm', 'afSaveVersion', 'afPlayerIdx', 'afCardAssign',
   'afPersonaDrift', 'afOwnerBackfilled',
+  // P2-3 自主生活（orchestrator 写入的计划/社交/行为计数，globals 侧单值）
+  'afAgentPlanDay', 'afAgentPlan', 'afSocialDone', 'afActCount', 'afSocialPulse',
   // P0-5：坐标迁移的内容标记（{by: farmLeft}）—— 让 migrateWorldCoords 对「标志被回退」
   // 也幂等：重放不得二次位移（见 KNOWN-BUGS B5）。客户端 save 拒写（save-guard 黑名单）。
   'afCoordShift',

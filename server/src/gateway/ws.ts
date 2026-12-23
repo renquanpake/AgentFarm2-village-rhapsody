@@ -35,7 +35,7 @@ function homeSlots(dataDir: string): HomeSlotDoc | null {
 }
 import { onboardingCount, onboardingView } from '../world/onboarding.ts';
 import { seasonEventsView } from '../world/season-events.ts';
-import { metricsAction, metricsActionFailure, metricsSessionStart, metricsSessionEnd } from '../world/metrics.ts';
+import { metricsAction, metricsActionFailure, metricsSessionStart, metricsSessionEnd, noteWsMessage } from '../world/metrics.ts';
 import { guardSaveKey, guardTeleport } from '../world/save-guard.ts';
 import { recordAgentOp, recapView, opsOf, buildOpDetail } from '../world/agent-log.ts';
 import { pushAgentMail, agentMailOf, pushAsk, asksOf, ASK_KEY } from '../world/agent-mail.ts';
@@ -84,7 +84,75 @@ import { nickOf } from './ui-api.ts';
 // B6/D6 导航格缓存（navOf/portalsOf 已抽到 navigation/nav-of.ts，P0-2b：act-service 共用同一份缓存）
 
 function sendTo(p: { ws: WebSocket }, obj: unknown): void {
-  if (p.ws && p.ws.readyState === 1) p.ws.send(JSON.stringify(obj));
+  if (p.ws && p.ws.readyState === 1) {
+    const raw = JSON.stringify(obj);
+    noteWsMessage(String((obj as { t?: string } | null)?.t ?? 'unknown'), raw.length);
+    p.ws.send(raw);
+  }
+}
+
+// ---------- P0-3 权威状态 delta 广播（gateway 独占 WS 发送面） ----------
+// 串台=0 硬门（P2-2 钉死）：player_delta 只发给目标 uid 的主连接 + 该 uid 的 CI 旁路观察者，
+// 绝不进全服广播循环。
+
+export interface PlayerDelta {
+  t: 'player_delta';
+  rev: number;
+  coins: number | null;
+  items: object | null;
+  plots: Array<{ gx: number; gy: number; px: number; py: number; plantUID: number; owner: string | null }> | null;
+  tasks: unknown[] | null;
+  agentPresence: { online: boolean; nick: string | null };
+}
+
+/**
+ * 权威增量（P0-3 冻结契约形状）：coins/items 取自背包权威桶，plots 取世界田块，
+ * tasks 取任务链清单（同 observe.tasks 的 chains），agentPresence 取托管连接事实。
+ * 字段无变化可给 null（调用方按需）。
+ */
+export function buildPlayerDelta(app: App, state: WorldState, uid: string): PlayerDelta {
+  const pm = state.playersDb.get(uid);
+  const kn = (pm?.get('knapData') as { props?: Array<{ id: number; num?: number }> } | undefined)?.props || [];
+  const coins = kn.find(p => p.id === 1)?.num || 0;
+  const items = kn.filter(p => p.id !== 1).length
+    ? {
+        props: kn.filter(p => p.id !== 1).map(p => ({
+          id: p.id,
+          name: app.tables.items.find(x => x.id === p.id)?.name ?? ('道具' + p.id),
+          num: p.num,
+        })),
+      }
+    : null;
+  const plots = worldPlots(state).length
+    ? worldPlots(state).map(pl => ({
+        gx: pl.x, gy: pl.y, px: pl.x * 100 + 50, py: pl.y * 100 + 50,
+        plantUID: pl.plantUID ?? 0, owner: pl.owner ?? null,
+      }))
+    : null;
+  const view = taskView(state, app.tables, uid);
+  const tasks = view.chains.length ? view.chains : null;
+  const acc = app.accounts.findAccountByUid(uid);
+  const agSocks = app.agentSockets.get(uid);
+  return {
+    t: 'player_delta',
+    rev: state.stateRev,
+    coins,
+    items,
+    plots,
+    tasks,
+    agentPresence: { online: !!agSocks && agSocks.size > 0, nick: (acc?.nick || '').trim() || null },
+  };
+}
+
+/** 向该 uid 的所有 /ws 连接广播 player_delta（在线玩家主连接 + CI 旁路观察者；成功动作后调用） */
+export function broadcastPlayerDelta(app: App, state: WorldState, uid: string): void {
+  const delta = buildPlayerDelta(app, state, uid);
+  const raw = JSON.stringify(delta);
+  noteWsMessage('player_delta', raw.length);
+  const p = state.online.get(uid);
+  if (p && p.ws && p.ws.readyState === 1) p.ws.send(raw);
+  const ciSet = state.ciObs.get(uid);
+  if (ciSet && ciSet.size) for (const w of ciSet) if (w.readyState === 1) w.send(raw);
 }
 
 // 联机预测修正：上一条合法位置（uid -> 最近一次 move 的位置与时间戳）
@@ -108,6 +176,7 @@ export function mirrorToCiObs(state: WorldState, uid: string, payload: Record<st
   const set = state.ciObs.get(uid);
   if (!set || !set.size) return;
   const raw = JSON.stringify(payload);
+  noteWsMessage(String(payload.t ?? 'unknown'), raw.length);
   for (const w of set) { if (w.readyState === 1) w.send(raw); }
 }
 
@@ -362,7 +431,13 @@ export function gameConn(app: App, ws: WebSocket, url?: URL | null): void {
   const state = app.state;
   let uid: string | null = null;
   let ciMode = false; // CI 旁路观察连接：只收不发，不占单点登录名额
-  const send = (obj: unknown) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+  const send = (obj: unknown) => {
+    if (ws.readyState === 1) {
+      const raw = JSON.stringify(obj);
+      noteWsMessage(String((obj as { t?: string } | null)?.t ?? 'unknown'), raw.length);
+      ws.send(raw);
+    }
+  };
   // 协议/网络层错误（如消息超过 maxPayload）只断开该连接，绝不冒泡崩溃进程
   ws.on('error', () => { try { ws.terminate(); } catch { /* ignore */ } });
 
@@ -723,7 +798,11 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
         if (acc) {
           app.inboxPush(uid!, p.nick, text);
           pushAsk(state, uid!, text);           // 主人提问留痕，Agent 侧可读到
-          if (agentOnline) for (const w of s!) if (w.readyState === 1) w.send(JSON.stringify({ t: 'inbox_push' }));
+          if (agentOnline) {
+          const raw = JSON.stringify({ t: 'inbox_push' });
+          noteWsMessage('inbox_push', raw.length);
+          for (const w of s!) if (w.readyState === 1) w.send(raw);
+        }
         }
         // 回执要诚实：没托管就说没托管，并给出可执行的替代（自己看行为流水）
         send({
@@ -748,7 +827,11 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
         const pB = state.online.get(target);
         if (pB) sendTo(pB, { t: 'dm_in', from: uid, nick: p.nick, text });
         const agSock = app.agentSockets.get(target);
-        if (agSock) for (const w of agSock) if (w.readyState === 1) w.send(JSON.stringify({ t: 'dm_in', from: uid, nick: p.nick, text }));
+        if (agSock) {
+          const raw = JSON.stringify({ t: 'dm_in', from: uid, nick: p.nick, text });
+          noteWsMessage('dm_in', raw.length);
+          for (const w of agSock) if (w.readyState === 1) w.send(raw);
+        }
         send({ t: 'dm_result', ok: true });
         break;
       }
@@ -794,7 +877,9 @@ state.online.set(uid, { ws, uid, nick, scene: initScene, x: initX, y: initY });
       case 'agent_resume': {
         const s = app.agentSockets.get(uid!);
         if (s && s.size) {
-          for (const w of s) if (w.readyState === 1) w.send(JSON.stringify({ t: 'agent_resume' }));
+          const raw = JSON.stringify({ t: 'agent_resume' });
+          noteWsMessage('agent_resume', raw.length);
+          for (const w of s) if (w.readyState === 1) w.send(raw);
           publishAgentActivityGlobal(app, uid!, '恢复行动，继续原计划');
           log.write('info', 'ws', `[agent-resume] 玩家 ${uid} 要求 Agent 恢复行动`);
         }
@@ -919,7 +1004,13 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
   state.agentPos.set(uid, apos0);
   for (const [k, p] of state.online) if (k === uid) sendTo(p, { t: 'agent_status', online: true, nick, displayName: agentDisplayName(app, uid) });
 
-  const send = (obj: unknown) => { if (ws.readyState === 1) ws.send(JSON.stringify(obj)); };
+  const send = (obj: unknown) => {
+    if (ws.readyState === 1) {
+      const raw = JSON.stringify(obj);
+      noteWsMessage(String((obj as { t?: string } | null)?.t ?? 'unknown'), raw.length);
+      ws.send(raw);
+    }
+  };
   const pm = state.playersDb.get(uid);
 
   ws.on('message', (raw) => {
@@ -954,7 +1045,11 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
         const pB = state.online.get(target);
         if (pB) sendTo(pB, { t: 'dm_in', from: uid, nick, text });
         const agSock = app.agentSockets.get(target);
-        if (agSock) for (const w of agSock) if (w.readyState === 1) w.send(JSON.stringify({ t: 'dm_in', from: uid, nick, text, agent: true }));
+        if (agSock) {
+          const raw = JSON.stringify({ t: 'dm_in', from: uid, nick, text, agent: true });
+          noteWsMessage('dm_in', raw.length);
+          for (const w of agSock) if (w.readyState === 1) w.send(raw);
+        }
         send({ t: 'dm_result', ok: true, delivered: !!pB });
         break;
       }
@@ -1042,7 +1137,11 @@ export function agentConn(app: App, ws: WebSocket, url: URL): void {
             }
             const mail = pushAgentMail(state, uid, nick || uid, text, lastAsk?.text);
             const owner = state.online.get(uid);
-            if (owner && owner.ws.readyState === 1) owner.ws.send(JSON.stringify({ t: 'agent_reply', from: mail.from, text: mail.text, at: mail.at, replyTo: mail.replyTo, displayName: agentDisplayName(app, uid) }));
+            if (owner && owner.ws.readyState === 1) {
+              const raw = JSON.stringify({ t: 'agent_reply', from: mail.from, text: mail.text, at: mail.at, replyTo: mail.replyTo, displayName: agentDisplayName(app, uid) });
+              noteWsMessage('agent_reply', raw.length);
+              owner.ws.send(raw);
+            }
             app.log.append('agent.reply', uid, { uid, chars: text.length });
             result = { ok: true, chars: text.length, msg: '已把这句话送到主人信箱（主人在线时立刻可见；act mail 可回读）' };
           } else if (action === 'mail') {

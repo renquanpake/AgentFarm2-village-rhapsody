@@ -27,12 +27,12 @@
 | 存档与持久化 | `edge-persistence.test.ts` | 19 | 0 |
 | 时间/日程/农业 | `edge-timefarm.test.ts` | 3 | 13 |
 | 导航与碰撞 | `edge-navigation.test.ts` | 0 | 13 |
-| 认知与 LLM | `edge-cognition.test.ts` | 6 | 9 |
-| **合计** | 9 个测试文件 / 244 条用例 | **46** | **44** |
+| 认知与 LLM | `edge-cognition.test.ts` | 15 | 0 |
+| **合计** | 9 个测试文件 / 244 条用例 | **55** | **35** |
 
 ---
 
-## 已修复（40）
+## 已修复（55 条用例 + 第八批实测暴露 3 条代码缺陷）
 
 ### 第一批：网关鉴权与输入（`src/gateway/http.ts`）
 
@@ -182,7 +182,29 @@
 
 ---
 
-## 仍钉住（44）
+### 第七批：认知缺陷收口（P2-3，2026-12-23，`edge-cognition.test.ts` 9 条 it.fails 全部转绿）
+
+43. **八卦播给任意玩家（含陌生人）**：`triggerGossipOnFavChange` 的 spreaders 只过滤 a/b 自己，玩家表前 5 人全收——与「好感≥60 的共同好友」设计不符，零好感陌生人也会被灌 gossip 记忆。→ 加 `favBetween(state, a, uid) >= GOSSIP_FRIEND_FAV || favBetween(state, b, uid) >= GOSSIP_FRIEND_FAV` 双门槛，`GOSSIP_FRIEND_FAV=60` 提为常量（`cognition/gossip.ts`）。
+44. **八卦可信度随敌意上升**：`credibility = (fav >= 0 ? fav : 100 - |fav|) / 100`，好感 -20 得 0.8、+20 得 0.2，仇人比朋友更可信。→ 改 `clamp(fav/100, 0, 1)`：敌意/陌生一律 0 起步，importance 随可信度单调不回弹。
+45. **三元组抽取：多段 JSON 因贪婪正则整批丢失**：`text.match(/\[[\s\S]*\]/)` 把两段 JSON 拼成一个非法整体，`JSON.parse` 全崩 → 返回 null，一条都留不下。→ `firstJsonArray()` 逐字符扫括号深度（含字符串转义处理），取第一个能解析的数组。
+46. **三元组抽取：非对象数组产出 `"undefined"` 脏三元组**：`[1,2,3]` 经 `String(t.s)` 变成 `s="undefined"` 直接写进时序图谱。→ `toTriples()` 只收「对象 + s/p/o 均为非空字符串」的条目，全脏则回落 `null`（规则抽取兜底）。
+47. **次日计划 user 消息无长度上限**：`JSON.stringify(ctx)` 把 20 万字符人设原样塞进 user 消息。→ `clipPlanCtx()` 字段级截断（persona 1200 / rules 1200 / habits 400 / 记忆每条 200×8 / 动作 200×20），整条 user ≤ 4000。
+48. **`clip` 只清 `\r\n`，U+2028/U+2029/U+0085 可伪造独立指令行**：这三个字符在多数 tokenizer 里等价换行，能自起一行冒充系统指令。→ `world/dialogue-prompt.ts` 的 `clip()` 正则扩到 `[\r\n\u2028\u2029\u0085]`。
+49. **`consumeEnergy` 只夹下界**：负 cost 造出 105 点精力（`Math.max(0, 100-(-5))`）。→ 双端夹紧 `min(ENERGY_MAX, max(0, ...))`。
+50. **画报日报窗口参数越界反向放大**：`events.slice(-limit)` 在 `limit=0` 时退化成 `slice(0)` 全量、`limit=-3` 变成 `slice(3)`。→ `limit` 先 `Math.max(0, Math.floor(...))` 再夹 `MAX_REPORT_EVENTS`，且 `limit>0` 才切片；`maxHighlights` 同步夹紧。
+51. **精力/自主决策引擎无生产调用点**：第六批已接线（`world/act-service.ts:142` `consumeEnergy`、`cognition/orchestrator.ts:122-124` `scoreActivities`/`decideNextAction`），本条正式转绿并把 `it.fails` 换回 `it`。
+
+### 第八批：精力闭环实测断链（P2-3 C 段隔离实测暴露，2026-12-23）
+
+52. **精力从未初始化，扣减永不生效**：`finalizeActorAction` 用 `Number.isFinite(cur)` 当写入门槛，而首次动作时 `playerData.afEnergy` 根本不存在（`NaN`），门槛永假 → `afEnergy` 永远不落盘、`consumeEnergy` 等于零调用。→ `NaN` 视为 `ENERGY_MAX` 初始化，写入不再被门槛拦住（`world/act-service.ts`）。
+53. **「从未记账」被误判成「精力耗尽」**：`orchestrator` 睡眠周期 `Number(pd.afEnergy) || 0`，`NaN` 直接变 0 → 每个游戏夜都走「强制休眠，跳过夜间 LLM 计划」。实测日 0 首次触发即命中。→ 未初始化按满精力处理，只有真实记账到 0 才强制休眠（`cognition/orchestrator.ts`）。
+54. **睡眠恢复函数零调用点，精力只减不增**：`calculateSleepRecovery` 全仓无生产者，一旦精力见底就永久「强制休眠」，性格驱动决策整条线退化为纯模板日程。→ 每个新游戏日按上一日计划的睡觉时长回满并写日志 `[energy] … 睡 Nh → 精力 X/100`（`cognition/orchestrator.ts` `tickAutonomy`）。
+
+> 实测对照：修前 `[sleep] 精力耗尽（0/100），强制休眠，跳过夜间 LLM 计划`；修后 `[energy] 睡 7h → 精力 88/100` + `[sleep] 精力 88/100 自主决策：fishing（性格驱动，得分最高(60)：冒险心50 + 雨天鱼情大好）`。
+
+---
+
+## 仍钉住（35）
 
 以下每条在对应测试文件里都是 `it.fails`，标题即缺陷描述，测试体带 `file:line` 与触发条件。
 
@@ -207,17 +229,10 @@ uid 下划线碰撞、双进程无锁、事件重号、哈希顺序敏感等。�
 - 第 9 名玩家与第 8 名共用同一出生像素（叠身 + 串门）
 - `spawnSlotFor(1)` 实测偏移 40px，与注释「无偏移」不符
 
-### 认知与 LLM（9）
+### 认知与 LLM（0）— P2-3 已全部收口（见上方第七批 43-51）
 
-- 八卦播给任意玩家（含陌生人），与「好感≥60 的共同好友」设计不符
-- 八卦可信度随**敌意**上升（好感 -20 比 +20 更可信）
-- 三元组抽取：多段 JSON 因贪婪正则整批丢失
-- 三元组抽取：非对象数组产出 `"undefined"` 脏三元组并写进图谱
-- 次日计划请求的 user 消息无长度上限（人设字段可撑到 20 万字符）
-- `clip` 只清 `\r\n`，U+2028/U+2029/U+0085 可伪造独立指令行
-- `consumeEnergy` 只夹下界，负 cost 造出 105 点精力
-- 画报日报窗口参数越界反向放大（`limit=-3` 报 7 条、`limit=0` 报全量）
-- （2026-12-22：托管预算闸 / 并发预留 / usage 估算 / 空串降级 / 密文降级 / Key 脱敏 / 精力引擎接线 7 条已转绿，见上方第六批 37-42 + 契约改动）
+（2026-12-23：`edge-cognition.test.ts` 9 条 it.fails 全部转绿，`npx tsc --noEmit` exit 0；
+2026-12-22：托管预算闸 / 并发预留 / usage 估算 / 空串降级 / 密文降级 / Key 脱敏 / 精力引擎接线 7 条已转绿，见上方第六批 37-42 + 契约改动）
 
 ### 时间/日程/农业（13）
 

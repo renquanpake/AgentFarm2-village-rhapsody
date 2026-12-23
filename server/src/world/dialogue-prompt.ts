@@ -6,7 +6,9 @@ import type { RulesPrompt } from './rules-prompt.ts';
 /** 人设/现场字段统一消毒（去换行 + 长度截断）：NPC 数据与 gossip 会直进 system，
  *  一条带换行的注入句就能把 system 后的指令分隔掉 */
 function clip(s: unknown, max: number): string {
-  const t = String(s ?? '').replace(/[\r\n]+/g, ' ').trim();
+  // U+2028 LINE SEP / U+2029 PARA SEP / U+0085 NEL 在多数 tokenizer 里就是换行，
+  // 只压 \r\n 会让注入者用它们自起一行冒充系统指令
+  const t = String(s ?? '').replace(/[\r\n\u2028\u2029\u0085]+/g, ' ').trim();
   return t.length <= max ? t : t.slice(0, max) + '…';
 }
 

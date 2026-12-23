@@ -97,6 +97,22 @@ export class AgentNotes {
     return out;
   }
 
+  /** 通用笔记写（agent-notes/<username>/<file>；目录按 username 隔离——写甲不落乙） */
+  noteWrite(username: string, file: string, content: string): string {
+    const dir = this.notesDir(username);
+    mkdirSync(dir, { recursive: true });
+    const f = join(dir, file);
+    writeFileSync(f, content, 'utf8');
+    log.write('info', 'notes', `[note] ${username} <- ${file}`);
+    return f;
+  }
+
+  /** 通用笔记读（只读；不存在返回空串，绝不越目录） */
+  noteRead(username: string, file: string): string {
+    const f = join(this.notesDir(username), file);
+    return existsSync(f) ? readFileSync(f, 'utf8') : '';
+  }
+
   /** 规则文件同步到 Obsidian（可选配置 config/obsidian.json） */
   syncRulesToObsidian(rulesFile: string, obsidianVault: string | null): void {
     if (!obsidianVault || !existsSync(rulesFile)) return;

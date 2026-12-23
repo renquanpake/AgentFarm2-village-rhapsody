@@ -944,17 +944,24 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
     if (afWorldUIReady) return;
     afWorldUIReady = true;
     try { (document.body || document.documentElement).classList.remove('af-preworld'); } catch (e) {}
+    // P2-1 长任务分片：主入口（HUD/聊天/指挥/手账/农田/私聊）同步注入保证「可操作」瞬间完整；
+    // 帮助/设置/微信私聊等二级钩子让出主线程（requestIdleCallback，setTimeout 兜底），
+    // 避免进村帧被一次性 9 连注入堆成长任务。
     try { injectHudUI(); } catch (e) {}
     try { injectChatUI(); } catch (e) {}
-    try { injectDiaryUI(); } catch (e) {}
     try { injectAgentUI(); } catch (e) {}
+    try { injectJournalUI(); } catch (e) {}   // P1-3：更多 → 村庄手账二级抽屉
+    try { injectAfTradeUI(); } catch (e) {}
+    try { injectDiaryUI(); } catch (e) {}
     try { injectSocialUI(); } catch (e) {}
     try { injectDmUI(); } catch (e) {}
-    try { injectAfTradeUI(); } catch (e) {}
-    try { injectJournalUI(); } catch (e) {}   // P1-3：更多 → 村庄手账二级抽屉
-    try { if (typeof window.__AF_INJECT_HELP_SETTINGS__ === 'function') window.__AF_INJECT_HELP_SETTINGS__(); } catch (e) {}
-    try { if (typeof window.__AF_ACCT_SETTINGS__ === 'function') window.__AF_ACCT_SETTINGS__(); } catch (e) {}
-    try { if (typeof injectWxDmUI === 'function') injectWxDmUI(); } catch (e) {}
+    const deferSecondary = () => {
+      try { if (typeof window.__AF_INJECT_HELP_SETTINGS__ === 'function') window.__AF_INJECT_HELP_SETTINGS__(); } catch (e) {}
+      try { if (typeof window.__AF_ACCT_SETTINGS__ === 'function') window.__AF_ACCT_SETTINGS__(); } catch (e) {}
+      try { if (typeof injectWxDmUI === 'function') injectWxDmUI(); } catch (e) {}
+    };
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(deferSecondary, { timeout: 1500 });
+    else setTimeout(deferSecondary, 0);
     afLoadDone();
     if (AFSTATE) AFSTATE.setPhase('in-world');
     console.log('[AF] 世界 UI 已注入（单一状态源消费：HUD/面板全部从 store 读）');
@@ -1109,7 +1116,7 @@ function escHtml(s) { return String(s == null ? '' : s).replace(/[&<>"]/g, c => 
       lastPongAt = Date.now();
       heartbeatTimer = setInterval(() => {
         if (!connected || !ws || ws.readyState !== 1) return;
-        try { ws.send(JSON.stringify({ t: 'chat', text: '__ping__', seq: ++lastMoveSeq })); } catch (e) {}
+        try { ws.send(JSON.stringify({ t: 'ping', seq: ++lastMoveSeq })); } catch (e) {}
         if (Date.now() - lastPongAt > 15000) { try { ws.close(); } catch (e) {} }
       }, 5000);
     };
@@ -2967,32 +2974,39 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     btn.className = 'af-sec-hidden';   // P1-3：日记入口收进「更多→村庄手账」
     document.body.appendChild(btn);
 
-    const panel = document.createElement('div');
-    panel.id = 'af-diary';
-    panel.className = 'af-journal';
-    panel.innerHTML = `
-      <div class="hd"><b>📖 Agent 日记</b><span class="x" id="af-diary-x">✕</span></div>
-      <div class="bd">
-        <div class="list" id="af-diary-list"></div>
-        <div class="content" id="af-diary-content"><div class="empty">加载中…</div></div>
-      </div>
-      <div class="foot">Agent 每天（游戏时间）写一篇日记；这里只读查看。</div>`;
-    document.body.appendChild(panel);
-
-    const list = panel.querySelector('#af-diary-list');
-    const content = panel.querySelector('#af-diary-content');
+    /* P2-1：日记面板按需构建 —— 首次打开才建 DOM（入口按钮仍立即创建，手账入口可点） */
+    let diaryPanel = null, diaryList = null, diaryContent = null;
+    function ensureDiaryPanel() {
+      if (diaryPanel) return diaryPanel;
+      diaryPanel = document.createElement('div');
+      diaryPanel.id = 'af-diary';
+      diaryPanel.className = 'af-journal';
+      diaryPanel.innerHTML = `
+        <div class="hd"><b>📖 Agent 日记</b><span class="x" id="af-diary-x">✕</span></div>
+        <div class="bd">
+          <div class="list" id="af-diary-list"></div>
+          <div class="content" id="af-diary-content"><div class="empty">加载中…</div></div>
+        </div>
+        <div class="foot">Agent 每天（游戏时间）写一篇日记；这里只读查看。</div>`;
+      document.body.appendChild(diaryPanel);
+      diaryList = diaryPanel.querySelector('#af-diary-list');
+      diaryContent = diaryPanel.querySelector('#af-diary-content');
+      AFUNI.on(diaryPanel.querySelector('#af-diary-x'), close, { cls: false });
+      return diaryPanel;
+    }
     let days = [];
 
     async function open() {
-      panel.style.display = 'flex';
-      content.innerHTML = '<div class="empty">加载中…</div>';
+      const p = ensureDiaryPanel();
+      p.style.display = 'flex';
+      diaryContent.innerHTML = '<div class="empty">加载中…</div>';
       try {
         const r = await fetch(SERVER + '/af/diary?token=' + encodeURIComponent(token));
         const data = await r.json();
         days = data.days || [];
-        list.innerHTML = '';
+        diaryList.innerHTML = '';
         if (!days.length) {
-          content.innerHTML = '<div class="empty">还没有日记。<br>Agent 每天结束时会写一篇，明天来看吧。</div>';
+          diaryContent.innerHTML = '<div class="empty">还没有日记。<br>Agent 每天结束时会写一篇，明天来看吧。</div>';
           return;
         }
         days.forEach((d, i) => {
@@ -3000,20 +3014,19 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           it.className = 'it' + (i === 0 ? ' on' : '');
           it.textContent = d.title;
           AFUNI.on(it, () => {
-            list.querySelectorAll('.it').forEach(x => x.classList.remove('on'));
+            diaryList.querySelectorAll('.it').forEach(x => x.classList.remove('on'));
             it.classList.add('on');
-            content.textContent = d.content;
+            diaryContent.textContent = d.content;
           }, { cls: false });
-          list.appendChild(it);
+          diaryList.appendChild(it);
         });
-        content.textContent = days[0].content;
+        diaryContent.textContent = days[0].content;
       } catch (e) {
-        content.innerHTML = '<div class="empty">日记加载失败：' + (e.message || '网络错误') + '</div>';
+        diaryContent.innerHTML = '<div class="empty">日记加载失败：' + (e.message || '网络错误') + '</div>';
       }
     }
-    function close() { panel.style.display = 'none'; }
+    function close() { ensureDiaryPanel().style.display = 'none'; }
     AFUNI.on(btn, open);
-    AFUNI.on(panel.querySelector('#af-diary-x'), close, { cls: false });
   }
 
   // ---------- Agent 指挥 UI（📮 实时指挥 + ⏸ 打断 + ▶ 恢复 + 🤖 托管中状态） ----------
@@ -3179,15 +3192,20 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     cardBtn.className = 'af-sec-hidden';
     document.body.appendChild(cardBtn);
 
-    // --- card panel markup ---
-    const cardPanel = document.createElement('div');
-    cardPanel.id = 'af-card-panel';
-    cardPanel.className = 'af-journal';
-    cardPanel.innerHTML = `<div class="hd"><b>人设卡面</b><span class="x" id="af-card-x">✕</span></div>
-      <div class="bd" id="af-card-bd">加载中…</div>`;
-    document.body.appendChild(cardPanel);
-    aOn(cardBtn, () => { loadCardInfo(); toast('人设卡已加载，按 ESC 或点击空白处关闭', 'info'); cardPanel.style.pointerEvents = 'none'; cardPanel.style.opacity = '0.3'; setTimeout(() => { cardPanel.style.pointerEvents = ''; cardPanel.style.opacity = ''; cardPanel.style.display = 'flex'; }, 1500); });
-    aOn(document.getElementById('af-card-x'), () => { cardPanel.style.display = 'none'; });
+    // --- card panel markup（P2-1：按需构建，首次打开人设卡才建 DOM） ---
+    let cardPanel = null;
+    function ensureCardPanel() {
+      if (cardPanel) return cardPanel;
+      cardPanel = document.createElement('div');
+      cardPanel.id = 'af-card-panel';
+      cardPanel.className = 'af-journal';
+      cardPanel.innerHTML = `<div class="hd"><b>人设卡面</b><span class="x" id="af-card-x">✕</span></div>
+        <div class="bd" id="af-card-bd">加载中…</div>`;
+      document.body.appendChild(cardPanel);
+      aOn(document.getElementById('af-card-x'), () => { cardPanel.style.display = 'none'; });
+      return cardPanel;
+    }
+    aOn(cardBtn, () => { const p = ensureCardPanel(); loadCardInfo(); toast('人设卡已加载，按 ESC 或点击空白处关闭', 'info'); p.style.pointerEvents = 'none'; p.style.opacity = '0.3'; setTimeout(() => { p.style.pointerEvents = ''; p.style.opacity = ''; p.style.display = 'flex'; }, 1500); });
 
     // --- 关系名册浮动按钮（人物志） ---
     const rosterBtn = document.createElement('div');
@@ -3202,14 +3220,20 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.body.appendChild(rosterBtn);
     rosterBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
-    const rosterPanel = document.createElement('div');
-    rosterPanel.id = 'af-roster-panel';
-    rosterPanel.className = 'af-journal';
-    rosterPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    rosterPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全村人物志</b><span id="af-roster-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-roster-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-    document.body.appendChild(rosterPanel);
-    aOn(rosterBtn, loadRoster);
-    aOn(document.getElementById('af-roster-x'), () => rosterPanel.style.display = 'none');
+    /* P2-1：名册面板按需构建 —— 首次打开才建 DOM；handler 自行置 display（手账入口的预显示变 no-op，语义不变） */
+    let rosterPanel = null;
+    function ensureRosterPanel() {
+      if (rosterPanel) return rosterPanel;
+      rosterPanel = document.createElement('div');
+      rosterPanel.id = 'af-roster-panel';
+      rosterPanel.className = 'af-journal';
+      rosterPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      rosterPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全村人物志</b><span id="af-roster-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-roster-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+      document.body.appendChild(rosterPanel);
+      aOn(document.getElementById('af-roster-x'), () => { rosterPanel.style.display = 'none'; });
+      return rosterPanel;
+    }
+    aOn(rosterBtn, () => { const p = ensureRosterPanel(); p.style.display = 'flex'; loadRoster(); });
 
     // --- U1 行情牌浮动按钮 + 面板（open-work §五 U1） ---
     const marketBtn = document.createElement('div');
@@ -3222,44 +3246,51 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.body.appendChild(marketBtn);
     marketBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
-    const marketPanel = document.createElement('div');
-    marketPanel.id = 'af-market-panel';
-    marketPanel.className = 'af-journal';
-    marketPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">市场 · 订单簿</b><span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">手续费 10%</span><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
-      '<div id="af-market-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">' +
-        '<select id="af-market-item" style="width:100%;margin-bottom:6px;padding:4px;background:var(--af-c-glass-panel);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:var(--af-r-2);font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px)">' +
-          '<option value="">物品表加载中…</option>' +
-        '</select>' +
-        '<div id="af-market-chart" style="margin:2px 0 6px"></div>' +
-        '<div id="af-market-quote" style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);margin:6px 0">加载中…</div>' +
-        '<div id="af-market-book" style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);max-height:180px;overflow-y:auto;border-top:1px dashed var(--af-c-edge);padding-top:6px">加载中…</div>' +
-        '<div class="af-trade-hd">我的挂单</div>' +
-        '<div id="af-market-mine" class="af-trade-list"><span class="af-trade-dim">加载中…</span></div>' +
-        '<div class="af-trade-hd">挂单</div>' +
-        '<div class="af-trade-row">' +
-          '<span class="af-trade-seg">' +
-            '<span class="af-trade-btn on" id="af-market-side-buy" data-side="buy">买入</span>' +
-            '<span class="af-trade-btn" id="af-market-side-sell" data-side="sell">卖出</span>' +
-          '</span>' +
-          '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">价格</span>' +
-          '<input id="af-market-price" class="af-trade-input" type="number" min="1" step="1" placeholder="单价">' +
-          '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">数量</span>' +
-          '<input id="af-market-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
-        '</div>' +
-        '<div class="af-trade-row">' +
-          '<span class="af-trade-btn" id="af-market-bid1">用买一</span>' +
-          '<span class="af-trade-btn" id="af-market-ask1">用卖一</span>' +
-          '<span class="af-trade-btn pri" id="af-market-place">挂单</span>' +
-          '<span id="af-market-est" class="af-trade-dim" style="font-size:var(--af-font-size-tiny);margin-left:auto"></span>' +
-        '</div>' +
-        '<div class="af-trade-fee">系统收取 <b>10%</b> 成交手续费（回收销毁）：<b>卖方实收 90%</b>；买方按限价预留、成交价取挂单方价格，多预留的价差当场退回。挂单即冻结金币（买）/物品（卖），撤单原路退还。</div>' +
-        '<div id="af-market-warn" style="display:none;font-size:var(--af-font-size-micro);color:var(--af-c-danger);line-height:1.5"></div>' +
-      '</div>';
-    document.body.appendChild(marketPanel);
+    /* P2-1：行情面板按需构建 —— 进村瞬间不建隐藏面板 DOM，首次点「行情」才构建（ui-lint 常驻根不新增） */
+    let marketPanel = null;
+    function ensureMarketPanel() {
+      if (marketPanel) return marketPanel;
+      marketPanel = document.createElement('div');
+      marketPanel.id = 'af-market-panel';
+      marketPanel.className = 'af-journal';
+      marketPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      marketPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">市场 · 订单簿</b><span style="font-size:var(--af-font-size-micro);color:var(--af-c-text-dim)">手续费 10%</span><span id="af-market-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px;margin-left:auto">✕</span></div>' +
+        '<div id="af-market-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">' +
+          '<select id="af-market-item" style="width:100%;margin-bottom:6px;padding:4px;background:var(--af-c-glass-panel);color:var(--af-c-text);border:1px solid var(--af-c-edge);border-radius:var(--af-r-2);font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px)">' +
+            '<option value="">物品表加载中…</option>' +
+          '</select>' +
+          '<div id="af-market-chart" style="margin:2px 0 6px"></div>' +
+          '<div id="af-market-quote" style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);margin:6px 0">加载中…</div>' +
+          '<div id="af-market-book" style="font-size:var(--af-font-size-tiny);color:var(--af-c-text-dim);max-height:180px;overflow-y:auto;border-top:1px dashed var(--af-c-edge);padding-top:6px">加载中…</div>' +
+          '<div class="af-trade-hd">我的挂单</div>' +
+          '<div id="af-market-mine" class="af-trade-list"><span class="af-trade-dim">加载中…</span></div>' +
+          '<div class="af-trade-hd">挂单</div>' +
+          '<div class="af-trade-row">' +
+            '<span class="af-trade-seg">' +
+              '<span class="af-trade-btn on" id="af-market-side-buy" data-side="buy">买入</span>' +
+              '<span class="af-trade-btn" id="af-market-side-sell" data-side="sell">卖出</span>' +
+            '</span>' +
+            '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">价格</span>' +
+            '<input id="af-market-price" class="af-trade-input" type="number" min="1" step="1" placeholder="单价">' +
+            '<span class="af-trade-dim" style="font-size:var(--af-font-size-tiny)">数量</span>' +
+            '<input id="af-market-qty" class="af-trade-input" type="number" min="1" step="1" value="1">' +
+          '</div>' +
+          '<div class="af-trade-row">' +
+            '<span class="af-trade-btn" id="af-market-bid1">用买一</span>' +
+            '<span class="af-trade-btn" id="af-market-ask1">用卖一</span>' +
+            '<span class="af-trade-btn pri" id="af-market-place">挂单</span>' +
+            '<span id="af-market-est" class="af-trade-dim" style="font-size:var(--af-font-size-tiny);margin-left:auto"></span>' +
+          '</div>' +
+          '<div class="af-trade-fee">系统收取 <b>10%</b> 成交手续费（回收销毁）：<b>卖方实收 90%</b>；买方按限价预留、成交价取挂单方价格，多预留的价差当场退回。挂单即冻结金币（买）/物品（卖），撤单原路退还。</div>' +
+          '<div id="af-market-warn" style="display:none;font-size:var(--af-font-size-micro);color:var(--af-c-danger);line-height:1.5"></div>' +
+        '</div>';
+      document.body.appendChild(marketPanel);
+      aOn(document.getElementById('af-market-x'), () => { marketPanel.style.display = 'none'; });
+      try { afMktInit(); } catch (e) { console.warn('[AF] 行情面板初始化失败：', e && e.message); }
+      return marketPanel;
+    }
     // af-trade: 面板立即显示（原实现 display 在 1.5s 的 setTimeout 里才置 flex，点「行情」有一秒半空白 = 「点了没反应」）
-    aOn(marketBtn, () => { marketPanel.style.display = 'flex'; loadMarket(); });
-    aOn(document.getElementById('af-market-x'), () => { marketPanel.style.display = 'none'; });
+    aOn(marketBtn, () => { const p = ensureMarketPanel(); p.style.display = 'flex'; loadMarket(); });
     /* P0-1/L2865 回归：原实现直接引用 poiPanel/marketPanel 等局部变量，
        任一注入失败（如 poi 块被跳过）按 Esc 即抛 ReferenceError，整条 Esc 链报废。
        改为按 id 取节点 + 判空 + try/catch，任何面板缺失都不影响其它面板关闭。 */
@@ -3491,7 +3522,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     }
 
     // 初始化：下拉、方向、挂单/撤单按钮（勿放在 loadMarket 里，避免每次重渲染重复绑定）
-    (function afMktInit() {
+    // P2-1：改为具名函数 —— 由 ensureMarketPanel() 在面板首次构建后调用（面板 DOM 此时才存在）
+    function afMktInit() {
       afTradeCss();
       const sel = document.getElementById('af-market-item');
       if (sel) sel.addEventListener('change', (e) => { afMktItem = Number(e.target.value) || afMktItem; loadMarket(afMktItem); });
@@ -3517,8 +3549,8 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
       setSide('buy');
       afLoadItems().then(() => { afMktFillItems(); afMktEst(); });
       // 市场动作回执：刷新行情 + 我的挂单（act-result 全局钩子在本文件 _afActResult）
-      window.__AF_MKT_REFRESH__ = () => { if (marketPanel.style.display === 'flex') loadMarket(); };
-    })();
+      window.__AF_MKT_REFRESH__ = () => { const mp = document.getElementById('af-market-panel'); if (mp && mp.style.display === 'flex') loadMarket(); };
+    }
 
 
     // --- U3 公告板浮动按钮 + 面板（open-work §五 U3） ---
@@ -3532,14 +3564,20 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.body.appendChild(noticeBtn);
     noticeBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
-    const noticePanel = document.createElement('div');
-    noticePanel.id = 'af-notice-panel';
-    noticePanel.className = 'af-journal';
-    noticePanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    noticePanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全服公告</b><span id="af-notice-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-notice-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-    document.body.appendChild(noticePanel);
-    aOn(noticeBtn, () => { loadNotices(); toast('公告已加载，按 ESC 或点击空白处关闭', 'info'); noticePanel.style.pointerEvents = 'none'; noticePanel.style.opacity = '0.3'; setTimeout(() => { noticePanel.style.pointerEvents = ''; noticePanel.style.opacity = ''; noticePanel.style.display = 'flex'; }, 1500); });
-    aOn(document.getElementById('af-notice-x'), () => { noticePanel.style.display = 'none'; });
+    /* P2-1：公告面板按需构建 —— 首次打开才建 DOM */
+    let noticePanel = null;
+    function ensureNoticePanel() {
+      if (noticePanel) return noticePanel;
+      noticePanel = document.createElement('div');
+      noticePanel.id = 'af-notice-panel';
+      noticePanel.className = 'af-journal';
+      noticePanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      noticePanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">全服公告</b><span id="af-notice-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-notice-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+      document.body.appendChild(noticePanel);
+      aOn(document.getElementById('af-notice-x'), () => { noticePanel.style.display = 'none'; });
+      return noticePanel;
+    }
+    aOn(noticeBtn, () => { const p = ensureNoticePanel(); loadNotices(); toast('公告已加载，按 ESC 或点击空白处关闭', 'info'); p.style.pointerEvents = 'none'; p.style.opacity = '0.3'; setTimeout(() => { p.style.pointerEvents = ''; p.style.opacity = ''; p.style.display = 'flex'; }, 1500); });
 
     async function loadNotices() {
       const bd = document.getElementById('af-notice-bd');
@@ -3575,16 +3613,22 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.body.appendChild(craftBtn);
     craftBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
-    const craftPanel = document.createElement('div');
-    craftPanel.id = 'af-craft-panel';
-    craftPanel.className = 'af-journal';
-    craftPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    craftPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">加工链</b><span id="af-craft-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
-      '<div id="af-craft-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-    document.body.appendChild(craftPanel);
+    /* P2-1：加工面板按需构建 —— 进村瞬间不建隐藏面板 DOM，首次点「加工」才构建 */
+    let craftPanel = null;
+    function ensureCraftPanel() {
+      if (craftPanel) return craftPanel;
+      craftPanel = document.createElement('div');
+      craftPanel.id = 'af-craft-panel';
+      craftPanel.className = 'af-journal';
+      craftPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:360px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      craftPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">加工链</b><span id="af-craft-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div>' +
+        '<div id="af-craft-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+      document.body.appendChild(craftPanel);
+      aOn(document.getElementById('af-craft-x'), () => { craftPanel.style.display = 'none'; afCraftStopTick(); });
+      return craftPanel;
+    }
     // af-trade: 立即显示（原实现 1.5s 后才 display:flex，期间面板不可见）
-    aOn(craftBtn, () => { craftPanel.style.display = 'flex'; loadCraft(); });
-    aOn(document.getElementById('af-craft-x'), () => { craftPanel.style.display = 'none'; afCraftStopTick(); });
+    aOn(craftBtn, () => { const p = ensureCraftPanel(); p.style.display = 'flex'; loadCraft(); });
 
     /* af-trade 加工：倒计时改为真实 setInterval 递减 ----------------------------------
      * 原实现 remainMs 只在 loadCraft() 那一刻算一次，显示「120s」后永远不动、到点也不会
@@ -3696,14 +3740,20 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
     document.body.appendChild(npcBtn);
     npcBtn.className = 'af-sec-hidden'; // P1-3：入口收进「更多→村庄手账」
 
-    const npcPanel = document.createElement('div');
-    npcPanel.id = 'af-npc-panel';
-    npcPanel.className = 'af-journal';
-    npcPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-    npcPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">NPC 日程</b><span id="af-npc-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-npc-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-    document.body.appendChild(npcPanel);
-    aOn(npcBtn, () => { loadNpcSchedule(); toast('NPC 行程已加载，按 ESC 或点击空白处关闭', 'info'); npcPanel.style.pointerEvents = 'none'; npcPanel.style.opacity = '0.3'; setTimeout(() => { npcPanel.style.pointerEvents = ''; npcPanel.style.opacity = ''; npcPanel.style.display = 'flex'; }, 1500); });
-    aOn(document.getElementById('af-npc-x'), () => { npcPanel.style.display = 'none'; });
+    /* P2-1：日程面板按需构建 —— 首次打开才建 DOM */
+    let npcPanel = null;
+    function ensureNpcPanel() {
+      if (npcPanel) return npcPanel;
+      npcPanel = document.createElement('div');
+      npcPanel.id = 'af-npc-panel';
+      npcPanel.className = 'af-journal';
+      npcPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+      npcPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">NPC 日程</b><span id="af-npc-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-npc-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+      document.body.appendChild(npcPanel);
+      aOn(document.getElementById('af-npc-x'), () => { npcPanel.style.display = 'none'; });
+      return npcPanel;
+    }
+    aOn(npcBtn, () => { const p = ensureNpcPanel(); loadNpcSchedule(); toast('NPC 行程已加载，按 ESC 或点击空白处关闭', 'info'); p.style.pointerEvents = 'none'; p.style.opacity = '0.3'; setTimeout(() => { p.style.pointerEvents = ''; p.style.opacity = ''; p.style.display = 'flex'; }, 1500); });
 
     async function loadNpcSchedule() {
       const bd = document.getElementById('af-npc-bd');
@@ -6093,11 +6143,19 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
          P0-5：POI 文本地图坐标堆属开发态内容，入口按钮挂 AF_DEV_UI 门控，
          面板代码原样保留（window.AF_DEV_UI=1 即可恢复）。 */
       if (window.AF_DEV_UI) document.body.appendChild(poiBtn);
-      const poiPanel = document.createElement('div');
-      poiPanel.id = 'af-poi-panel';
-      poiPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-      poiPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">POI 图鉴 · 全村文本地图</b><span id="af-poi-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-poi-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-      document.body.appendChild(poiPanel);
+      /* P2-1：图鉴面板按需构建 —— 首次打开才建 DOM */
+      let poiPanel = null;
+      function ensurePoiPanel() {
+        if (poiPanel) return poiPanel;
+        poiPanel = document.createElement('div');
+        poiPanel.id = 'af-poi-panel';
+        poiPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+        poiPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">POI 图鉴 · 全村文本地图</b><span id="af-poi-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-poi-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+        document.body.appendChild(poiPanel);
+        aOn(document.getElementById('af-poi-x'), () => { poiPanel.style.display = 'none'; });
+        return poiPanel;
+      }
+      aOn(poiBtn, () => { const p = (window.AF_DEV_UI ? ensurePoiPanel() : null); if (!p) return; loadPoiGuide(); toast('地点指南已加载，按 ESC 或点击空白处关闭', 'info'); p.style.pointerEvents = 'none'; p.style.opacity = '0.3'; setTimeout(() => { p.style.pointerEvents = ''; p.style.opacity = ''; p.style.display = 'flex'; }, 1500); });
       async function loadPoiGuide() {
         const bd = document.getElementById('af-poi-bd');
         if (!bd) return;
@@ -6122,9 +6180,6 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           bd.innerHTML = html;
         } catch (e) { bd.textContent = '加载失败'; }
       }
-      aOn(poiBtn, () => { loadPoiGuide(); toast('地点指南已加载，按 ESC 或点击空白处关闭', 'info'); poiPanel.style.pointerEvents = 'none'; poiPanel.style.opacity = '0.3'; setTimeout(() => { poiPanel.style.pointerEvents = ''; poiPanel.style.opacity = ''; poiPanel.style.display = 'flex'; }, 1500); });
-      aOn(document.getElementById('af-poi-x'), () => { poiPanel.style.display = 'none'; });
-
       // --- U-BIGMAP 大地图（当前场景/坐标 + 附近地标按距排序 + 9×9 周边方格） ---
       const bigmapBtn = document.createElement('div');
       bigmapBtn.id = 'af-bigmap-btn'; bigmapBtn.textContent = '🗺 大地图';
@@ -6133,11 +6188,18 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
         'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
       document.body.appendChild(bigmapBtn);
-      const bigmapPanel = document.createElement('div');
-      bigmapPanel.id = 'af-bigmap-panel';
-      bigmapPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-      bigmapPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">大地图 · 当前位置</b><span id="af-bigmap-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-bigmap-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-      document.body.appendChild(bigmapPanel);
+      /* P2-1：大地图面板按需构建 —— 首次打开才建 DOM */
+      let bigmapPanel = null;
+      function ensureBigMapPanel() {
+        if (bigmapPanel) return bigmapPanel;
+        bigmapPanel = document.createElement('div');
+        bigmapPanel.id = 'af-bigmap-panel';
+        bigmapPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:380px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+        bigmapPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">大地图 · 当前位置</b><span id="af-bigmap-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-bigmap-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+        document.body.appendChild(bigmapPanel);
+        aOn(document.getElementById('af-bigmap-x'), () => { bigmapPanel.style.display = 'none'; });
+        return bigmapPanel;
+      }
       async function loadBigMap() {
         const bd = document.getElementById('af-bigmap-bd');
         if (!bd) return;
@@ -6185,8 +6247,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           bd.innerHTML = html;
         } catch (e) { bd.textContent = '加载失败'; }
       }
-      aOn(bigmapBtn, () => { loadBigMap(); toast('大地图已加载，按 ESC 或点击空白处关闭', 'info'); bigmapPanel.style.pointerEvents = 'none'; bigmapPanel.style.opacity = '0.3'; setTimeout(() => { bigmapPanel.style.pointerEvents = ''; bigmapPanel.style.opacity = ''; bigmapPanel.style.display = 'flex'; }, 1500); });
-      aOn(document.getElementById('af-bigmap-x'), () => { bigmapPanel.style.display = 'none'; });
+      aOn(bigmapBtn, () => { const p = ensureBigMapPanel(); loadBigMap(); toast('大地图已加载，按 ESC 或点击空白处关闭', 'info'); p.style.pointerEvents = 'none'; p.style.opacity = '0.3'; setTimeout(() => { p.style.pointerEvents = ''; p.style.opacity = ''; p.style.display = 'flex'; }, 1500); });
 
       // --- U-RELAY 驿站快传（mapgrid 地标列表，点击即服务端寻路直达） ---
       const relayBtn = document.createElement('div');
@@ -6196,11 +6257,18 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
         'background:var(--af-c-glass-panel);color:var(--af-c-gold);border:1px solid var(--af-c-moss);border-radius:var(--af-r-3);' +
         'padding:5px 10px;font:var(--af-font-size-xs)/var(--af-lh-base) var(--af-font-px);box-shadow:0 2px 6px var(--af-c-black-40)';
       document.body.appendChild(relayBtn);
-      const relayPanel = document.createElement('div');
-      relayPanel.id = 'af-relay-panel';
-      relayPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
-      relayPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">驿站快传</b><span id="af-relay-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-relay-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
-      document.body.appendChild(relayPanel);
+      /* P2-1：快传面板按需构建 —— 首次打开才建 DOM */
+      let relayPanel = null;
+      function ensureRelayPanel() {
+        if (relayPanel) return relayPanel;
+        relayPanel = document.createElement('div');
+        relayPanel.id = 'af-relay-panel';
+        relayPanel.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);z-index:var(--af-z-panel-hi);width:340px;max-width:94vw;display:none;flex-direction:column;background:linear-gradient(180deg,var(--af-c-glass-solid),var(--af-c-glass-bg-deep));border:1px solid var(--af-c-edge);border-top:2px solid var(--af-c-gold);border-radius:var(--af-msg-radius);backdrop-filter:blur(8px);box-shadow:0 12px 40px var(--af-c-black-70);overflow:hidden;font-family:var(--af-font-px);font-size:var(--af-font-size-sm);color:var(--af-c-text);';
+        relayPanel.innerHTML = '<div style="display:flex;align-items:center;gap:8px;padding:10px 16px;border-bottom:1px solid var(--af-c-edge);background:var(--af-c-black-35)"><b style="color:var(--af-c-gold)">驿站快传</b><span id="af-relay-x" style="cursor:pointer;color:var(--af-c-text-dim);padding:0 4px">✕</span></div><div id="af-relay-bd" style="padding:12px;line-height:1.65;max-height:70vh;overflow-y:auto">加载中…</div>';
+        document.body.appendChild(relayPanel);
+        aOn(document.getElementById('af-relay-x'), () => { relayPanel.style.display = 'none'; });
+        return relayPanel;
+      }
       async function loadRelay() {
         const bd = document.getElementById('af-relay-bd');
         if (!bd) return;
@@ -6228,7 +6296,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
                   ws.send(JSON.stringify({ t: 'act', action: 'move_to', scene: 2, x: l.x * 100 + 50, y: l.y * 100 + 50 }));
                 } catch (e) { /* ignore */ }
                 toast('正在传送到 ' + (l.name || '目标'), 'info');
-                relayPanel.style.display = 'none';
+                const rp = document.getElementById('af-relay-panel'); if (rp) rp.style.display = 'none';
               } else {
                 toast('未连接服务器，无法传送', 'err');
               }
@@ -6236,8 +6304,7 @@ let lastMoveSeq = 0, lastAuthPos = null, lastPongAt = 0, heartbeatTimer = null, 
           });
         } catch (e) { bd.textContent = '加载失败'; }
       }
-      aOn(relayBtn, () => { loadRelay(); toast('消息转达已加载，按 ESC 或点击空白处关闭', 'info'); relayPanel.style.pointerEvents = 'none'; relayPanel.style.opacity = '0.3'; setTimeout(() => { relayPanel.style.pointerEvents = ''; relayPanel.style.opacity = ''; relayPanel.style.display = 'flex'; }, 1500); });
-      aOn(document.getElementById('af-relay-x'), () => { relayPanel.style.display = 'none'; });
+      aOn(relayBtn, () => { const p = ensureRelayPanel(); loadRelay(); toast('消息转达已加载，按 ESC 或点击空白处关闭', 'info'); p.style.pointerEvents = 'none'; p.style.opacity = '0.3'; setTimeout(() => { p.style.pointerEvents = ''; p.style.opacity = ''; p.style.display = 'flex'; }, 1500); });
     }
   } catch (e) { console.warn('[AF] 五件套余项面板注入失败：', e && e.message); }
 

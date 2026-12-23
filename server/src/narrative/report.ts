@@ -3,6 +3,9 @@
 import type { GameEvent } from '../persistence/events.ts';
 import { eventPos } from './director.ts';
 
+/** 单份日报的事件窗口硬上限：越界/超大 limit 一律按此收敛 */
+export const MAX_REPORT_EVENTS = 5000;
+
 export interface DailyReportOpts {
   limit?: number;
   maxHighlights?: number;
@@ -19,10 +22,12 @@ export interface DailyReport {
 
 // 纯函数：同一输入必同输出（画报可离线重放）
 export function buildDailyReport(events: GameEvent[], opts: DailyReportOpts = {}): DailyReport {
-  const limit = opts.limit ?? 500;
-  const maxHighlights = opts.maxHighlights ?? 20;
+  // limit 必须单调：越界参数只能收缩窗口，不能反向放大（slice(-0) === slice(0) 会退化成全量）
+  const rawLimit = Math.floor(opts.limit ?? 500);
+  const limit = Number.isFinite(rawLimit) ? Math.min(MAX_REPORT_EVENTS, Math.max(0, rawLimit)) : 500;
+  const maxHighlights = Math.max(0, Math.floor(opts.maxHighlights ?? 20));
   const fallbackScene = opts.fallbackScene ?? 0;
-  const evs = events.slice(-limit);
+  const evs = limit > 0 ? events.slice(-limit) : [];
 
   const byType: Record<string, number> = {};
   const perPlayer = new Map<string, { events: number; byType: Record<string, number> }>();

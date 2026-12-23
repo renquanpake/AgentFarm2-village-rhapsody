@@ -13,6 +13,7 @@
 import type { App } from '../app.ts';
 import type { WorldState } from '../persistence/state.ts';
 import { onboardingFunnel } from './onboarding.ts';
+import { llmConcurrencySnapshot } from '../cognition/router.ts';
 
 export const METRIC_KEY = 'metricData';
 
@@ -114,6 +115,91 @@ function gameDayOf(app: App): number {
   return Math.max(0, Math.floor((Date.now() - anchor.val) / app.state.growDayMsValue()));
 }
 
+// ---------- P2-2 队列与 WS 流量观测 ----------
+// 热路径纪律（规划书 §4.3）：只在 ws.ts 的 send/sendTo/广播处累加计数——
+// 字节数取**已经 stringify 那一次**的长度（raw.length），绝不为统计做二次序列化。
+
+const wsCountByType = new Map<string, number>();
+const wsBytesByType = new Map<string, number>();
+let wsTotalMsgs = 0;
+let wsTotalBytes = 0;
+let wsMaxBytes = 0;
+
+/** WS 发送计数（ws.ts 调用；t = 消息类型，byteLen = 已序列化 payload 的长度） */
+export function noteWsMessage(t: string, byteLen: number): void {
+  wsTotalMsgs++;
+  wsTotalBytes += byteLen;
+  if (byteLen > wsMaxBytes) wsMaxBytes = byteLen;
+  wsCountByType.set(t, (wsCountByType.get(t) ?? 0) + 1);
+  wsBytesByType.set(t, (wsBytesByType.get(t) ?? 0) + byteLen);
+}
+
+export interface WsTrafficSnapshot {
+  topType: string;
+  topTypeCount: number;
+  avgBytes: number;
+  maxBytes: number;
+  totalMsgs: number;
+  totalBytes: number;
+  /** top5 类型（条数降序）—— 定位「谁在堵」用 */
+  topTypes: Array<{ type: string; count: number; bytes: number }>;
+}
+
+/** WS 流量快照（/af/metrics；O(类型数)，不在热路径） */
+export function wsTrafficSnapshot(): WsTrafficSnapshot {
+  let topType = '-';
+  let topTypeCount = 0;
+  for (const [t, n] of wsCountByType) if (n > topTypeCount) { topType = t; topTypeCount = n; }
+  const topTypes = [...wsCountByType.entries()]
+    .map(([t, count]) => ({ type: t, count, bytes: wsBytesByType.get(t) ?? 0 }))
+    .sort((a, b) => b.count - a.count)
+    .slice(0, 5);
+  return {
+    topType, topTypeCount,
+    avgBytes: wsTotalMsgs ? Math.round(wsTotalBytes / wsTotalMsgs) : 0,
+    maxBytes: wsMaxBytes,
+    totalMsgs: wsTotalMsgs,
+    totalBytes: wsTotalBytes,
+    topTypes,
+  };
+}
+
+/** 每租户 inbox 积压（notes.inboxOf 直读；username->uid 映射由 accounts 提供） */
+function inboxBacklogOf(app: App, now = Date.now()): {
+  backlog: number; oldestAgeMs: number; tenants: number;
+  perTenant: Array<{ uid: string; username: string; backlog: number; oldestAgeMs: number }>;
+} {
+  let backlog = 0;
+  let oldestAgeMs = 0;
+  const perTenant: Array<{ uid: string; username: string; backlog: number; oldestAgeMs: number }> = [];
+  // 防御式：accounts/notes 缺失（如测试假 app）时跳过，不拖垮整份 /af/metrics
+  const accountsStore = app.accounts as { accounts?: Record<string, unknown>; usernameOf?: (a: unknown) => string } | undefined;
+  const accList = (accountsStore?.accounts ? Object.values(accountsStore.accounts) : []) as Array<Record<string, unknown>>;
+  for (const acc of accList) {
+    const username = typeof accountsStore?.usernameOf === 'function' ? accountsStore.usernameOf(acc) : String((acc as { uid?: string }).uid ?? '');
+    let arr: Array<{ at: number }> = [];
+    try { arr = app.notes?.inboxOf?.(username).arr ?? []; } catch { arr = []; } // 单租户读取失败不拖垮整份报告
+    if (!arr.length) continue;
+    let oldest = Infinity;
+    for (const m of arr) if (m.at < oldest) oldest = m.at;
+    const age = Math.max(0, now - oldest);
+    perTenant.push({ uid: String((acc as { uid?: string }).uid ?? ''), username, backlog: arr.length, oldestAgeMs: age });
+    backlog += arr.length;
+    if (oldestAgeMs === 0 || age < oldestAgeMs) oldestAgeMs = age;
+  }
+  perTenant.sort((a, b) => b.backlog - a.backlog);
+  return { backlog, oldestAgeMs, tenants: perTenant.length, perTenant: perTenant.slice(0, 20) };
+}
+
+/** 事件队列写延迟（events.db 最后事件时间 vs now；log.since 直读，只取末条） */
+function eventsLagOf(app: App, now = Date.now()): { lastEventAt: number | null; lagMs: number | null } {
+  try {
+    const last = app.log.since(Math.max(0, app.log.lastEventSeq - 1), 1)[0];
+    if (!last) return { lastEventAt: null, lagMs: null };
+    return { lastEventAt: last.ts, lagMs: Math.max(0, now - last.ts) };
+  } catch { return { lastEventAt: null, lagMs: null }; }
+}
+
 export interface MetricsReport {
   players: {
     total: number;
@@ -132,6 +218,23 @@ export interface MetricsReport {
   actionFailures: Record<string, number>;
   content: { taskStagesDone: number; avgTaskStages: number; onboardingDone: Record<string, number> };
   headline: { canJudge100_30_10: boolean; note: string };
+  /** P2-2 队列观测：每租户 inbox 积压 + 最老消息年龄（谁的信箱在堵） */
+  queues: {
+    inbox: {
+      backlog: number;
+      oldestAgeMs: number;
+      tenants: number;
+      perTenant: Array<{ uid: string; username: string; backlog: number; oldestAgeMs: number }>;
+    };
+    /** 事件队列写延迟（events.db 最后事件时间 vs now；null = 尚无事件） */
+    events: { lastEventAt: number | null; lagMs: number | null };
+    /** WS 消息字节数/条数按 t 分桶（热路径只累加计数） */
+    ws: WsTrafficSnapshot;
+  };
+  /** 进程内存（十租户内存增长门的采样口径） */
+  proc: { rssMb: number; heapUsedMb: number; uptimeSec: number };
+  /** P2-2 LLM 并发闸快照（谁的在途调用在堵） */
+  llm: { maxConcurrency: number; inFlightTotal: number; waitingTotal: number; inFlight: Record<string, number> };
 }
 
 /** 聚合视图（/af/metrics）：里程碑门「100/30/10」的可判定性自检 */
@@ -195,5 +298,20 @@ export function metricsReport(app: App): MetricsReport {
         ? '样本已达 100，可判「30 人玩满 2h / 10 人留存」'
         : `样本 ${total}/100 —— 上线后随真实用户累积；当前只作趋势观察`,
     },
+    // P2-2 队列观测（谁在堵一目了然）
+    queues: {
+      inbox: inboxBacklogOf(app),
+      events: eventsLagOf(app),
+      ws: wsTrafficSnapshot(),
+    },
+    proc: (() => {
+      const mu = process.memoryUsage();
+      return {
+        rssMb: Math.round(mu.rss / 1048576),
+        heapUsedMb: Math.round(mu.heapUsed / 1048576),
+        uptimeSec: Math.round(process.uptime()),
+      };
+    })(),
+    llm: llmConcurrencySnapshot(),
   };
 }

@@ -1,0 +1,306 @@
+{
+  "url": "http://127.0.0.1:18160/",
+  "account": "perf10652-44824",
+  "runs": [
+    {
+      "tNavStartToLoginShown": 326,
+      "heapBefore": 13420775,
+      "atLoginClick": 727.2999999821186,
+      "tClickToTitle": 2076,
+      "atVillage": 6665.5,
+      "tClickToVillage": 1883,
+      "tNavStartToVillage": 2574,
+      "fps": {
+        "p50": 238,
+        "p5": 217,
+        "min": 189,
+        "n": 1200
+      },
+      "heapAfter": 46839278,
+      "longTask": {
+        "count": 3,
+        "totalMs": 437,
+        "maxMs": 183,
+        "atsMs": [
+          94,
+          523,
+          6830
+        ]
+      },
+      "ws": {
+        "inboundCount": 13,
+        "outboundCount": 6,
+        "topCount": [
+          [
+            "(no-t)",
+            6
+          ],
+          [
+            "pong",
+            3
+          ],
+          [
+            "welcome",
+            1
+          ],
+          [
+            "agent_status",
+            1
+          ],
+          [
+            "dm_unlocked_list",
+            1
+          ]
+        ],
+        "topBytes": [
+          [
+            "welcome",
+            211
+          ],
+          [
+            "pong",
+            141
+          ],
+          [
+            "move_ack",
+            71
+          ],
+          [
+            "agent_status",
+            66
+          ],
+          [
+            "dm_unlocked_list",
+            35
+          ]
+        ],
+        "maxSingleBytes": 211
+      },
+      "wsDiag": {
+        "initFlag": true,
+        "rawLen": 19,
+        "sendHooked": false,
+        "aelHooked": false
+      },
+      "timing": {
+        "htmlReadyMs": 78,
+        "loadMs": 346,
+        "firstPaintMs": 520,
+        "firstPaintName": "first-paint"
+      },
+      "pageErrors": [
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "engine": "playwright"
+    },
+    {
+      "tNavStartToLoginShown": 267,
+      "heapBefore": 13368498,
+      "atLoginClick": 569.0999999940395,
+      "tClickToTitle": 2076,
+      "atVillage": 6475.800000011921,
+      "tClickToVillage": 1876,
+      "tNavStartToVillage": 2383,
+      "fps": {
+        "p50": 238,
+        "p5": 217,
+        "min": 172,
+        "n": 1200
+      },
+      "heapAfter": 50505836,
+      "longTask": {
+        "count": 5,
+        "totalMs": 457,
+        "maxMs": 116,
+        "atsMs": [
+          105,
+          283,
+          357,
+          786,
+          6670
+        ]
+      },
+      "ws": {
+        "inboundCount": 13,
+        "outboundCount": 6,
+        "topCount": [
+          [
+            "(no-t)",
+            6
+          ],
+          [
+            "pong",
+            3
+          ],
+          [
+            "welcome",
+            1
+          ],
+          [
+            "agent_status",
+            1
+          ],
+          [
+            "dm_unlocked_list",
+            1
+          ]
+        ],
+        "topBytes": [
+          [
+            "welcome",
+            211
+          ],
+          [
+            "pong",
+            141
+          ],
+          [
+            "move_ack",
+            71
+          ],
+          [
+            "agent_status",
+            66
+          ],
+          [
+            "dm_unlocked_list",
+            35
+          ]
+        ],
+        "maxSingleBytes": 211
+      },
+      "wsDiag": {
+        "initFlag": true,
+        "rawLen": 19,
+        "sendHooked": false,
+        "aelHooked": false
+      },
+      "timing": {
+        "htmlReadyMs": 96,
+        "loadMs": 278,
+        "firstPaintMs": 564,
+        "firstPaintName": "first-paint"
+      },
+      "pageErrors": [
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "engine": "playwright"
+    },
+    {
+      "tNavStartToLoginShown": 264,
+      "heapBefore": 13342286,
+      "atLoginClick": 606.5,
+      "tClickToTitle": 2095,
+      "atVillage": 6565.5,
+      "tClickToVillage": 1891,
+      "tNavStartToVillage": 2454,
+      "fps": {
+        "p50": 238,
+        "p5": 217,
+        "min": 167,
+        "n": 1200
+      },
+      "heapAfter": 40523176,
+      "longTask": {
+        "count": 6,
+        "totalMs": 621,
+        "maxMs": 180,
+        "atsMs": [
+          101,
+          284,
+          353,
+          872,
+          1001,
+          6692
+        ]
+      },
+      "ws": {
+        "inboundCount": 13,
+        "outboundCount": 6,
+        "topCount": [
+          [
+            "(no-t)",
+            6
+          ],
+          [
+            "pong",
+            3
+          ],
+          [
+            "welcome",
+            1
+          ],
+          [
+            "agent_status",
+            1
+          ],
+          [
+            "dm_unlocked_list",
+            1
+          ]
+        ],
+        "topBytes": [
+          [
+            "welcome",
+            211
+          ],
+          [
+            "pong",
+            141
+          ],
+          [
+            "move_ack",
+            71
+          ],
+          [
+            "agent_status",
+            66
+          ],
+          [
+            "dm_unlocked_list",
+            35
+          ]
+        ],
+        "maxSingleBytes": 211
+      },
+      "wsDiag": {
+        "initFlag": true,
+        "rawLen": 19,
+        "sendHooked": false,
+        "aelHooked": false
+      },
+      "timing": {
+        "htmlReadyMs": 86,
+        "loadMs": 281,
+        "firstPaintMs": 564,
+        "firstPaintName": "first-paint"
+      },
+      "pageErrors": [
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "Cannot read properties of undefined (reading '_compressed')",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)",
+        "console: Failed to load resource: the server responded with a status of 404 (Not Found)"
+      ],
+      "engine": "playwright"
+    }
+  ],
+  "generatedAt": "2026-12-23T06:12:45.880Z"
+}
